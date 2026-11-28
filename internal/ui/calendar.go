@@ -397,6 +397,7 @@ func (s *calendarScreen) openEventDetails(idx int) {
 }
 
 // calendarFooter — одна строка под сеткой месяца (V-53): «Ближайшее: …».
+// Ту же строку используют почтовая панель «Сегодня» свёрнутой (V-56).
 // Сегменты приходят уже с Sanitize и рисуются через tcell (tview.Escape не
 // нужен — теги не разбираются), как в повестке.
 type calendarFooter struct {
@@ -417,7 +418,12 @@ func (f *calendarFooter) SetSegments(segs []agendaSeg) { f.segs = segs }
 // по ширине колонки: строка всегда одна.
 func (f *calendarFooter) Draw(screen tcell.Screen) {
 	f.DrawForSubclass(screen, f)
-	x, y, w, _ := f.GetInnerRect()
+	x, y, w, h := f.GetInnerRect()
+	if h <= 0 {
+		// UI-2: свёрнутая панель «Сегодня» держит строку с нулевой высотой —
+		// без гарда она печаталась бы поверх соседней строки.
+		return
+	}
 	cx := x + 1
 	for _, seg := range f.segs {
 		for _, r := range seg.text {

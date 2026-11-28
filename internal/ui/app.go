@@ -64,7 +64,10 @@ var (
 	// V-47: «t сегодня» — opt: на 100 колонках влезает, уже — снимает formatHintFit.
 	hintCalendarGrid   = []hintSeg{{"←→↑↓", "день", false}, {"n/p", "месяц", false}, {"t", "сегодня", true}, {"Enter", "повестка", false}, {"1/2", "экран", false}, {"q", "выход", false}}
 	hintCalendarAgenda = []hintSeg{{"↑↓", "встреча", false}, {"Enter", "детали", false}, {"Esc", "к сетке", false}, {"g", "ссылки", false}, {"t", "сегодня", true}, {"1/2", "экран", false}, {"q", "выход", false}}
-	hintDetails        = []hintSeg{{"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	// UI-2: панель «Сегодня» — только работающие на ней клавиши (u здесь нет:
+	// обновление дня — из списка писем).
+	hintMeetings = []hintSeg{{"↑↓", "встреча", false}, {"Esc", "к письмам", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintDetails  = []hintSeg{{"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"1/2", "экран", false}, {"q", "выход", false}}
 	// V-15: панель чтения — стрелки листают тело, v/g работают без ухода
 	// на отдельную страницу.
 	hintReading     = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"d", "удалить", true}, {"m", "прочитано", true}, {"1/2", "экран", false}, {"q", "выход", false}}
@@ -219,6 +222,7 @@ func New(cfg *config.Config, client *ews.Client, log *slog.Logger) *App {
 	a.focusPanels = []focusPanel{
 		{a.mail.folders, nil}, // V-16: у папок и просмотра заголовка нет
 		{a.mail.messages, a.mail.messagesHeader},
+		{a.mail.meetings, a.mail.meetingsHeader}, // UI-2: «Сегодня» под списком
 		{a.mail.preview, nil},
 		{a.calendar.grid, a.calendar.gridHeader},
 		{a.calendar.agenda, a.calendar.agendaHeader},
@@ -453,6 +457,7 @@ func (a *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
 			a.pages.SwitchToPage(pageMail)
 			a.updateTopBar() // V-31: на почте — папка
 			a.showHint()
+			a.mail.ensureMeetings() // UI-2: вошли на почту — день мог смениться
 			return nil
 		case '2':
 			// Сначала страница и подсказка, потом ensureLoaded: без кэша
@@ -728,6 +733,10 @@ func (a *App) pageHintSegs() []hintSeg {
 	case pageConfirm:
 		return hintConfirm
 	default:
+		// UI-2: панель встреч — свой набор (↑↓/Esc/1/2/q).
+		if a.tapp.GetFocus() == a.mail.meetings {
+			return hintMeetings
+		}
 		// V-15: фокус в панели чтения после Enter — набор клавиш панели,
 		// а не списка (там Enter «читать», здесь Esc «к списку»).
 		if a.mail.reading && a.tapp.GetFocus() == a.mail.preview {
@@ -848,8 +857,9 @@ func (a *App) paintFocusFrames(screen tcell.Screen) bool {
 	// V-5: пересборка колонки чтения (П.1) — до отрисовки кадра. screen nil —
 	// в юнит-тестах хук зовут без экрана (TestPaintFocusFramesWired).
 	if screen != nil {
-		if w, _ := screen.Size(); w > 0 {
+		if w, h := screen.Size(); w > 0 {
 			a.layoutDetails(w)
+			a.mail.layoutMeetings(h) // UI-2/V-56: свёрнутая панель «Сегодня»
 		}
 	}
 	for _, p := range a.focusPanels {

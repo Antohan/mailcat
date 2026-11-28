@@ -28,6 +28,13 @@ const (
 	pctPreview  = 38
 )
 
+// meetingsPanelH — высота панели «Сегодня»: заголовок 1 + рамка 2 + четыре
+// строки встреч (V-54/V-55). Пятая и следующие доступны прокруткой.
+const meetingsPanelH = 7
+
+// meetingsFoldH — порог сворачивания панели (V-56): терминал ниже 22 строк.
+const meetingsFoldH = 22
+
 // Маркеры сворачиваемой секции техпапок (UI-1). Не проходят FormatFolder —
 // статический текст, не из EWS.
 const (
@@ -42,6 +49,20 @@ type mailScreen struct {
 	folders  *tview.List
 	messages *tview.Table
 	preview  *tview.TextView
+
+	// Панель «Сегодня» (UI-2) под списком писем: встречи дня. Свёрнутая
+	// строка (терминал ниже 22 строк) занимает одну строку и фокус не берёт.
+	meetings        *agendaList
+	meetingsHeader  *panelHeader
+	meetingsLine    *calendarFooter
+	meetingsCol     *tview.Flex // заголовок + повестка (фикс. высота)
+	messagesCol     *tview.Flex // список + панель/строка встреч
+	meetingsData    []mail.Event
+	meetingsDay     time.Time // день данных; смена даты на экране — новый запрос
+	meetingsSel     int
+	meetGen         int  // поколение запроса встреч (поздний ответ отбрасывается)
+	meetingsFolded  bool // терминал ниже 22 строк — панель свёрнута (V-56)
+	meetingsLayoutH int  // высота, под которую уже разложены панели
 
 	// Заголовок списка писем (RD-2, V-2): цвет/капс переключает
 	// paintFocusFrames. У панелей ПАПКИ и ПРОСМОТР заголовка нет (V-16).
@@ -229,16 +250,31 @@ func newMailScreen(a *App) *mailScreen {
 	d1, d2 := newDivider(), newDivider()
 	// Полоса — отдельная колонка справа от панели (1 клетка), чтобы она не
 	// наезжала на текст и рамку; заголовок ПИСЬМА тоже ужимается на клетку.
-	messagesCol := tview.NewFlex().SetDirection(tview.FlexColumn).
+	listCol := tview.NewFlex().SetDirection(tview.FlexColumn).
 		AddItem(panelColumn(s.messagesHeader, s.messages), 0, 1, true).
 		AddItem(s.msgBar, 1, 0, false)
+
+	// V-54/V-55: панель «Сегодня» — прямо под списком писем, в его колонке.
+	// Компактная раскладка — строка на встречу: на четыре видимые строки
+	// должно помещаться четыре встречи, а не два блока повестки.
+	s.meetings = newAgendaList()
+	s.meetings.SetCompact(true)
+	s.meetings.SetBorder(true)
+	s.meetingsHeader = newPanelHeader("Сегодня")
+	s.meetingsCol = panelColumn(s.meetingsHeader, s.meetings)
+	// V-56: на терминале ниже 22 строк — одна строка без рамки и фокуса.
+	s.meetingsLine = newCalendarFooter()
+	s.messagesCol = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(listCol, 0, 1, true).
+		AddItem(s.meetingsCol, meetingsPanelH, 0, false).
+		AddItem(s.meetingsLine, 0, 0, false)
 	previewCol := tview.NewFlex().SetDirection(tview.FlexColumn).
 		AddItem(s.preview, 0, 1, true).
 		AddItem(s.previewBar, 1, 0, false)
 	s.root = tview.NewFlex().
 		AddItem(foldersCol, 0, pctFolders, false).
 		AddItem(d1, 1, 0, false).
-		AddItem(messagesCol, 0, pctMessages, true).
+		AddItem(s.messagesCol, 0, pctMessages, true).
 		AddItem(d2, 1, 0, false).
 		AddItem(previewCol, 0, pctPreview, false)
 
@@ -270,6 +306,13 @@ func newMailScreen(a *App) *mailScreen {
 	})
 	s.messages.SetSelectedFunc(func(row, _ int) {
 		s.readMessage(row)
+	})
+	// Смена встречи ↑↓/кликом: сегменты пересобираются (выбранная — onAccent),
+	// как restyleAgenda у повестки календаря.
+	s.meetings.SetSelectFunc(func(idx int) {
+		s.meetingsSel = idx
+		s.renderMeetingsItems()
+		s.app.showHint()
 	})
 
 	// Tab/BackTab — циклический фокус панелей; ←/→ — соседняя панель (PLAN
@@ -312,8 +355,7 @@ func newMailScreen(a *App) *mailScreen {
 			s.app.showHint()
 			return nil
 		case tcell.KeyRight:
-			s.app.tapp.SetFocus(s.preview)
-			s.app.showHint()
+			s.focusAfterMessages()
 			return nil
 		case tcell.KeyRune:
 			if event.Rune() == 'g' || event.Rune() == 'G' {
@@ -343,10 +385,19 @@ func newMailScreen(a *App) *mailScreen {
 	})
 	s.preview.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		switch event.Key() {
-		case tcell.KeyEsc, tcell.KeyLeft:
+		case tcell.KeyEsc:
 			// V-15: Esc из панели чтения — назад к списку (стрелки листают
 			// тело, поэтому выход на←/Esc, а не на стрелку).
 			s.app.tapp.SetFocus(s.messages)
+			s.app.showHint()
+			return nil
+		case tcell.KeyLeft:
+			// UI-2: ← из просмотра — на панель встреч (свёрнута — в список).
+			if s.meetingsFolded {
+				s.app.tapp.SetFocus(s.messages)
+			} else {
+				s.focusMeetings()
+			}
 			s.app.showHint()
 			return nil
 		case tcell.KeyRight:
@@ -381,7 +432,62 @@ func newMailScreen(a *App) *mailScreen {
 		}
 		return tabHook(event)
 	})
+	// UI-2: фокус панели встреч. ↑ на первой и Esc — назад к списку, ← к
+	// папкам, → к просмотру; u здесь не работает (подсказка перечисляет
+	// только ↑↓/Esc/1/2/q).
+	s.meetings.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		switch event.Key() {
+		case tcell.KeyTab, tcell.KeyBacktab:
+			s.cycleFocus()
+			return nil
+		case tcell.KeyUp:
+			if s.meetingsSel <= 0 {
+				s.app.tapp.SetFocus(s.messages)
+				s.app.showHint()
+				return nil
+			}
+			s.meetings.Move(-1)
+			return nil
+		case tcell.KeyDown:
+			s.meetings.Move(1)
+			return nil
+		case tcell.KeyEsc:
+			s.app.tapp.SetFocus(s.messages)
+			s.app.showHint()
+			return nil
+		case tcell.KeyLeft:
+			s.app.tapp.SetFocus(s.folders)
+			s.app.showHint()
+			return nil
+		case tcell.KeyRight:
+			s.app.tapp.SetFocus(s.preview)
+			s.app.showHint()
+			return nil
+		}
+		return event
+	})
 	return s
+}
+
+// focusMeetings переводит фокус на панель встреч: без выбранной встречи
+// подсвечивается первая (Tab/→/клик без попадания в строку).
+func (s *mailScreen) focusMeetings() {
+	if s.meetingsSel < 0 && len(s.meetingsData) > 0 {
+		s.meetingsSel = 0
+		s.renderMeetingsItems()
+	}
+	s.app.tapp.SetFocus(s.meetings)
+}
+
+// focusAfterMessages — → из списка писем: на панель встреч, а на свёрнутой
+// панели (ниже 22 строк) — сразу в просмотр.
+func (s *mailScreen) focusAfterMessages() {
+	if s.meetingsFolded {
+		s.app.tapp.SetFocus(s.preview)
+	} else {
+		s.focusMeetings()
+	}
+	s.app.showHint()
 }
 
 // backToReading возвращает фокус в панель чтения после модала (V-15):
@@ -682,6 +788,7 @@ func (s *mailScreen) loadFolders() {
 			s.app.endLoad(id) // погасит индикатор; selectFolder сменит на «Загрузка писем…»
 			// Стартуем с входящих (distinguished) — отдельным запросом.
 			s.selectFolder(ews.FolderID{}, "Входящие")
+			s.loadMeetings() // UI-2: один запрос встреч за сегодня при старте
 		})
 	}()
 }
@@ -999,6 +1106,106 @@ func (s *mailScreen) refreshFolder() {
 		return
 	}
 	s.selectFolder(s.folder, s.folderName)
+	s.loadMeetings() // UI-2: u обновляет и встречи дня
+}
+
+// ensureMeetings грузит встречи, если данные ещё за другой день (вход на
+// экран почты по 1 после полуночи или после первого запроса).
+func (s *mailScreen) ensureMeetings() {
+	now := time.Now()
+	if s.meetingsDay.Year() == now.Year() && s.meetingsDay.YearDay() == now.YearDay() {
+		return
+	}
+	s.loadMeetings()
+}
+
+// loadMeetings запрашивает встречи сегодняшнего дня (CalendarView) для панели
+// «Сегодня». Ответ прежнего дня/запроса отбрасывается по поколению: он не
+// должен затереть уже загруженные встречи (как gen у списка писем).
+func (s *mailScreen) loadMeetings() {
+	if s.app.client == nil {
+		return
+	}
+	now := time.Now()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	end := day.AddDate(0, 0, 1).Add(-time.Second)
+	s.meetingsDay = day
+	s.meetGen++
+	gen := s.meetGen
+	go func() {
+		raw, err := s.app.client.FindEvents(s.app.ctx, day, end)
+		if err != nil {
+			s.app.tapp.QueueUpdateDraw(func() {
+				if gen != s.meetGen {
+					return // устаревший запрос — его ошибка тоже неактуальна
+				}
+				s.app.showError(err)
+			})
+			return
+		}
+		events := DayEvents(mail.Events(raw), day)
+		s.app.tapp.QueueUpdateDraw(func() {
+			if gen != s.meetGen || !s.meetingsDay.Equal(day) {
+				return
+			}
+			s.meetingsData = events
+			if s.meetingsSel >= len(events) {
+				s.meetingsSel = len(events) - 1
+			}
+			s.renderMeetings()
+		})
+	}()
+}
+
+// renderMeetings пересобирает шапку, строки и свёрнутую строку панели.
+func (s *mailScreen) renderMeetings() {
+	if len(s.meetingsData) > 0 && s.meetingsSel < 0 {
+		s.meetingsSel = 0 // первая встреча подсвечена, как сегодняшний день в календаре
+	}
+	s.meetingsHeader.SetListTitle("Сегодня", meetingsCount(len(s.meetingsData)))
+	s.renderMeetingsItems()
+	s.meetingsLine.SetSegments(collapsedMeetingsLine(len(s.meetingsData), s.meetingsData, agendaNow()))
+}
+
+// renderMeetingsItems собирает компактные строки «время — тема» (выбранная —
+// onAccent, прошедшие — muted, как в повестке календаря).
+func (s *mailScreen) renderMeetingsItems() {
+	if s.meetingsSel >= len(s.meetingsData) {
+		s.meetingsSel = len(s.meetingsData) - 1
+	}
+	if len(s.meetingsData) == 0 {
+		s.meetingsSel = -1
+	}
+	now := agendaNow()
+	items := make([][][]agendaSeg, len(s.meetingsData))
+	for i, ev := range s.meetingsData {
+		items[i] = [][]agendaSeg{headSegments(ev, i == s.meetingsSel, now)}
+	}
+	s.meetings.SetItems(items, s.meetingsSel)
+}
+
+// layoutMeetings раскладывает панель встреч под высоту терминала (V-56).
+// Why: ниже 22 строк панель сворачивается в одну строку без фокуса, иначе
+// список писем остался бы без половины экрана.
+// Not to do: решать это в DrawFunc панели — раскладку Flex до следующего
+// кадра не изменить (§4.2, как layoutDetails).
+func (s *mailScreen) layoutMeetings(height int) {
+	if height <= 0 || (s.meetingsLayoutH == height && s.meetingsLayoutH != 0) {
+		return
+	}
+	s.meetingsLayoutH = height
+	folded := height < meetingsFoldH
+	if folded == s.meetingsFolded {
+		return
+	}
+	s.meetingsFolded = folded
+	if folded {
+		s.messagesCol.ResizeItem(s.meetingsCol, 0, 0)
+		s.messagesCol.ResizeItem(s.meetingsLine, 1, 0)
+		return
+	}
+	s.messagesCol.ResizeItem(s.meetingsCol, meetingsPanelH, 0)
+	s.messagesCol.ResizeItem(s.meetingsLine, 0, 0)
 }
 
 // loadMessages догружает страницу писем (FindItem, offset — курсор пагинации).
@@ -1401,9 +1608,13 @@ func (s *mailScreen) currentFolderUnread() (int, bool) {
 	return 0, false
 }
 
-// cycleFocus перебирает панели почты по кругу (Tab).
+// cycleFocus перебирает панели почты по кругу (Tab): папки → письма →
+// встречи → просмотр. Свёрнутая панель встреч (V-56) пропускается.
 func (s *mailScreen) cycleFocus() {
 	focus := []tview.Primitive{s.folders, s.messages, s.preview}
+	if !s.meetingsFolded {
+		focus = []tview.Primitive{s.folders, s.messages, s.meetings, s.preview}
+	}
 	next := tview.Primitive(s.messages)
 	for i, p := range focus {
 		if s.app.tapp.GetFocus() == p {
@@ -1411,7 +1622,11 @@ func (s *mailScreen) cycleFocus() {
 			break
 		}
 	}
-	s.app.tapp.SetFocus(next)
+	if next == tview.Primitive(s.meetings) {
+		s.focusMeetings()
+	} else {
+		s.app.tapp.SetFocus(next)
+	}
 	// V-23: набор подсказок зависит от фокуса (V-17) — после SetFocus его
 	// пересобирает только showHint; DrawFunc кэш a.hintSegs сам не обновляет.
 	s.app.showHint()

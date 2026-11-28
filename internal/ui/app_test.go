@@ -86,13 +86,13 @@ func TestFormatFolderEscaped(t *testing.T) {
 	}
 }
 
-// TestPaintFocusFramesWired (UI-6): все пять панелей почты/календаря
+// TestPaintFocusFramesWired (UI-6): все шесть панелей почты/календаря
 // зарегистрированы под акцентную рамку; хук возвращает false — отрисовка
 // продолжается.
 func TestPaintFocusFramesWired(t *testing.T) {
 	a := newTestApp(t)
-	if len(a.focusPanels) != 5 {
-		t.Fatalf("панелей с рамкой фокуса = %d, хочу 5", len(a.focusPanels))
+	if len(a.focusPanels) != 6 {
+		t.Fatalf("панелей с рамкой фокуса = %d, хочу 6", len(a.focusPanels))
 	}
 	if a.paintFocusFrames(nil) {
 		t.Error("paintFocusFrames прервал отрисовку (вернул true)")
@@ -316,7 +316,11 @@ func TestCycleFocusUpdatesHint(t *testing.T) {
 		t.Errorf("Tab из просмотра не обновил подсказку: %q", a.hint.GetText(false))
 	}
 	a.mail.cycleFocus() // папки → письма
-	a.mail.cycleFocus() // письма → просмотр
+	a.mail.cycleFocus() // письма → встречи
+	if a.tapp.GetFocus() != a.mail.meetings || a.hint.GetText(false) != formatHint(hintMeetings) {
+		t.Errorf("Tab из списка не перевёл на встречи с их подсказками: %q", a.hint.GetText(false))
+	}
+	a.mail.cycleFocus() // встречи → просмотр
 	if a.tapp.GetFocus() != a.mail.preview || a.hint.GetText(false) != formatHint(hintReading) {
 		t.Errorf("возврат в просмотр не вернул подсказки панели: %q", a.hint.GetText(false))
 	}

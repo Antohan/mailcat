@@ -176,25 +176,47 @@ func responseStatus(responseType string) (mark string, color tcell.Color) {
 // tview.Escape не нужен, обязателен только Sanitize (SECURITY.md §3).
 // Не делать: возврат к tview.List и тегам — перенос строк тогда невозможен.
 func agendaSegments(ev mail.Event, reg *mail.LinkRegistry, selected bool, now time.Time) [][]agendaSeg {
-	subject, muted := colorTextPrimary, colorTextSecondary
-	mark, status := responseStatus(ev.MyResponseType)
+	head := headSegments(ev, selected, now)
+	muted := colorTextSecondary
 	switch {
 	case selected:
-		subject, muted, status = colorOnAccent, colorOnAccent, colorOnAccent
-	case ev.End.Before(now): // прошедшая — только по локальному времени (V-51)
-		subject, muted, status = colorTextSecondary, colorTextSecondary, colorTextSecondary
-	}
-	head := []agendaSeg{
-		{fmt.Sprintf("%s–%s ", ev.Start.Local().Format("15:04"), ev.End.Local().Format("15:04")),
-			tcell.StyleDefault.Foreground(subject)},
-		{mark + " ", tcell.StyleDefault.Foreground(status)},
-		{security.Sanitize(ev.Subject), tcell.StyleDefault.Foreground(subject)},
+		muted = colorOnAccent
+	case ev.End.Before(now):
+		muted = colorTextSecondary
 	}
 	var place []agendaSeg
 	if loc := reg.RenderBody(ev.Location); loc != "" {
 		place = []agendaSeg{{"(" + security.Sanitize(loc) + ")", tcell.StyleDefault.Foreground(muted)}}
 	}
 	return [][]agendaSeg{head, place}
+}
+
+// headSegments — первая строка события: «14:30–15:00 ✓ Тема». Общая для
+// повестки календаря и панели «Сегодня» (там — одна строка на встречу).
+func headSegments(ev mail.Event, selected bool, now time.Time) []agendaSeg {
+	subject := colorTextPrimary
+	mark, status := responseStatus(ev.MyResponseType)
+	switch {
+	case selected:
+		subject, status = colorOnAccent, colorOnAccent
+	case ev.End.Before(now): // прошедшая — только по локальному времени (V-51)
+		subject, status = colorTextSecondary, colorTextSecondary
+	}
+	return []agendaSeg{
+		{fmt.Sprintf("%s–%s ", ev.Start.Local().Format("15:04"), ev.End.Local().Format("15:04")),
+			tcell.StyleDefault.Foreground(subject)},
+		{mark + " ", tcell.StyleDefault.Foreground(status)},
+		{security.Sanitize(ev.Subject), tcell.StyleDefault.Foreground(subject)},
+	}
+}
+
+// collapsedMeetingsLine — свёрнутая панель «Сегодня» на терминале ниже
+// 22 строк (V-56): «Сегодня · N встреч · Ближайшее: …». Хвост — nearestLine,
+// тот же, что в футере календаря; будущих встреч нет — «Больше событий нет».
+func collapsedMeetingsLine(n int, events []mail.Event, now time.Time) []agendaSeg {
+	muted := tcell.StyleDefault.Foreground(colorTextSecondary).Background(colorPanelBg)
+	segs := []agendaSeg{{"Сегодня · " + meetingsCount(n), muted}, {" · ", muted}}
+	return append(segs, nearestLine(events, now)...)
 }
 
 // AgendaTitle — левая часть заголовка повестки: «Повестка · 18.11».
