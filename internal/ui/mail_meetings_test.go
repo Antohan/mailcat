@@ -96,9 +96,9 @@ func TestMeetingsHint(t *testing.T) {
 	}
 }
 
-// TestMeetingDetailsFromMail (UI-3): Enter на встрече открывает экран
-// «Встреча» с подсказкой «Esc к встречам»; возврат — в почту на панель
-// встреч, повторное открытие берёт кэш и в сеть не идёт (клиент nil).
+// TestMeetingDetailsFromMail (UI-5): Enter на встрече открывает её в панели
+// просмотра — без смены экрана; v/m/d ничего не делают, Esc возвращает на
+// панель встреч, повторное открытие берёт кэш и в сеть не идёт.
 func TestMeetingDetailsFromMail(t *testing.T) {
 	a := newTestApp(t)
 	ev := testMeetings()[0]
@@ -108,25 +108,66 @@ func TestMeetingDetailsFromMail(t *testing.T) {
 	a.calendar.eventBodies = map[string]mail.EventBody{ev.ItemID: {BodyText: "Повестка"}}
 
 	a.mail.openMeeting()
-	if name, _ := a.pages.GetFrontPage(); name != pageEvent {
-		t.Fatalf("Enter открыл %q, хочу %q", name, pageEvent)
-	}
-	if got := formatHint(a.pageHintSegs()); got != formatHint(hintEventMail) {
-		t.Errorf("подсказка экрана встречи из почты: %q", got)
-	}
-	a.eventBack()
 	if name, _ := a.pages.GetFrontPage(); name != pageMail {
-		t.Fatalf("Esc вернул на %q, хочу %q", name, pageMail)
+		t.Fatalf("Enter открыл %q, хочу %q", name, pageMail)
 	}
+	if a.tapp.GetFocus() != a.mail.preview {
+		t.Fatal("Enter не перевёл фокус в панель просмотра")
+	}
+	if !a.mail.readingEvent {
+		t.Error("признак открытой в панели встречи не выставлен")
+	}
+	if got := a.mail.preview.GetText(true); !strings.Contains(got, "Планёрка") || !strings.Contains(got, "Повестка") {
+		t.Errorf("в панели не описание встречи: %q", got)
+	}
+	if got := formatHint(a.pageHintSegs()); got != formatHint(hintReadingEvent) {
+		t.Errorf("подсказка панели с встречей: %q", got)
+	}
+	if w := tview.TaggedStringWidth(formatHint(hintReadingEvent)); w > 100 {
+		t.Errorf("подсказка встречи в панели шире 100 колонок: %d", w)
+	}
+
+	hook := a.mail.preview.GetInputCapture()
+	for _, r := range []rune{'v', 'm', 'd'} {
+		hook(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+		if name, _ := a.pages.GetFrontPage(); name != pageMail {
+			t.Fatalf("«%c» на встрече открыл %q", r, name)
+		}
+	}
+	if a.mail.marking || a.mail.deleting {
+		t.Error("v/m/d на встрече запустили запись")
+	}
+
+	hook(tcell.NewEventKey(tcell.KeyEsc, 0, tcell.ModNone))
 	if a.tapp.GetFocus() != a.mail.meetings {
 		t.Error("Esc вернул фокус не на панель встреч")
 	}
 	a.mail.openMeeting() // повторно — из кэша, без клиента
-	if name, _ := a.pages.GetFrontPage(); name != pageEvent {
-		t.Fatalf("повторный Enter открыл %q", name)
+	if name, _ := a.pages.GetFrontPage(); name != pageMail || !a.mail.readingEvent {
+		t.Fatalf("повторный Enter: страница %q, readingEvent=%v", name, a.mail.readingEvent)
 	}
 	if len(a.calendar.eventLoading) != 0 {
 		t.Errorf("кэш-путь оставил загрузку: %v", a.calendar.eventLoading)
+	}
+}
+
+// TestMeetingLinksFromReadingPanel (UI-5): g в панели просмотра с открытой
+// встречей открывает реестр ссылок её описания.
+func TestMeetingLinksFromReadingPanel(t *testing.T) {
+	a := newTestApp(t)
+	ev := testMeetings()[0]
+	a.mail.meetingsData = []mail.Event{ev}
+	a.mail.renderMeetings()
+	a.tapp.SetFocus(a.mail.meetings)
+	a.calendar.eventBodies = map[string]mail.EventBody{ev.ItemID: {BodyText: "Сайт https://example.com"}}
+
+	a.mail.openMeeting()
+	hook := a.mail.preview.GetInputCapture()
+	if got := hook(tcell.NewEventKey(tcell.KeyRune, 'g', tcell.ModNone)); got != nil {
+		t.Fatal("g в панели с открытой встречей не поглощён")
+	}
+	if name, _ := a.pages.GetFrontPage(); name != pageLinks {
+		t.Fatalf("g открыл %q, хочу %q", name, pageLinks)
 	}
 }
 

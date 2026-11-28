@@ -363,17 +363,17 @@ func (s *calendarScreen) openEventDetails(idx int) {
 	if idx < 0 || idx >= len(s.dayEvents) {
 		return
 	}
-	s.app.eventFromMail = false
 	s.showEvent(s.dayEvents[idx], func() {
 		s.app.pages.SwitchToPage(pageCalendar)
 		s.app.tapp.SetFocus(s.agenda)
 	})
 }
 
-// showEvent — общий вход на экран встречи из календаря и почтовой панели
-// «Сегодня» (UI-3): описание догружается GetItem один раз на ItemId (V-36),
-// повторный Enter берёт кэш; back — возврат открывшего экрана (инвариант
-// плана: колбэк, не SwitchToPage в Esc).
+// showEvent — вход на экран встречи из календаря (UI-5: встреча из почтовой
+// панели «Сегодня» открывается в панели просмотра, не этой страницей):
+// описание догружается GetItem один раз на ItemId (V-36), повторный Enter
+// берёт кэш; back — возврат открывшего экрана (инвариант плана: колбэк,
+// не SwitchToPage в Esc).
 func (s *calendarScreen) showEvent(ev mail.Event, back func()) {
 	s.withEventBody(ev, func(body mail.EventBody) {
 		s.app.eventBack = back

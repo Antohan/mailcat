@@ -71,13 +71,14 @@ var (
 	// V-15: панель чтения — стрелки листают тело, v/g работают без ухода
 	// на отдельную страницу.
 	hintReading = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"d", "удалить", true}, {"m", "прочитано", true}, {"1/2", "экран", false}, {"q", "выход", false}}
-	hintEvent   = []hintSeg{{"Esc", "к календарю", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
-	// UI-3: та же страница, открытая из почтовой панели «Сегодня», возвращает
-	// в почту — меняется только подпись Esc.
-	hintEventMail   = []hintSeg{{"Esc", "к встречам", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
-	hintLinks       = []hintSeg{{"Enter", "открыть", false}, {"Esc", "назад", false}}
-	hintAttachments = []hintSeg{{"s", "сохранить", false}, {"o", "открыть", false}, {"Esc", "назад", false}}
-	hintConfirm     = []hintSeg{{"←→", "выбор", false}, {"Enter", "подтвердить", false}}
+	// UI-3: у экрана встречи (только из календаря) возврат — к повестке.
+	hintEvent = []hintSeg{{"Esc", "к календарю", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	// UI-5: встреча из «Сегодня» читается в панели просмотра — набор без
+	// клавиш письма (v/m/d на встрече не действуют).
+	hintReadingEvent = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к встречам", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintLinks        = []hintSeg{{"Enter", "открыть", false}, {"Esc", "назад", false}}
+	hintAttachments  = []hintSeg{{"s", "сохранить", false}, {"o", "открыть", false}, {"Esc", "назад", false}}
+	hintConfirm      = []hintSeg{{"←→", "выбор", false}, {"Enter", "подтвердить", false}}
 )
 
 // bordered — панель почты/календаря с рамкой (UI-6): у Box нет геттера цвета
@@ -112,10 +113,9 @@ type App struct {
 	topLeft *tview.TextView
 	detail  *tview.TextView // экран деталей письма (страница pageDetails)
 	event   *tview.TextView // экран деталей встречи (страница pageEvent)
-	// UI-3: возврат со страницы встречи — колбэком (инвариант плана);
-	// eventFromMail — подпись Esc «к встречам» вместо «к календарю».
-	eventBack     func()
-	eventFromMail bool
+	// UI-5: возврат с экрана встречи (из календаря) — колбэком (инвариант
+	// плана); экран из почтовой панели больше не открывается.
+	eventBack func()
 
 	// Колонка чтения письма (V-5, П.1): спейсеры по бокам a.detail; ширина
 	// readWidth по центру или вся ширина минус поля на узком терминале.
@@ -747,10 +747,6 @@ func (a *App) pageHintSegs() []hintSeg {
 	case pageDetails:
 		return hintDetails
 	case pageEvent:
-		// UI-3: открытая из почты встреча возвращает во встречи.
-		if a.eventFromMail {
-			return hintEventMail
-		}
 		return hintEvent
 	case pageLinks:
 		return hintLinks
@@ -765,6 +761,10 @@ func (a *App) pageHintSegs() []hintSeg {
 		}
 		// V-15: фокус в панели чтения после Enter — набор клавиш панели,
 		// а не списка (там Enter «читать», здесь Esc «к списку»).
+		// UI-5: в панели открыта встреча — набор без v/m/d.
+		if a.mail.readingEvent && a.tapp.GetFocus() == a.mail.preview {
+			return hintReadingEvent
+		}
 		if a.mail.reading && a.tapp.GetFocus() == a.mail.preview {
 			return hintReading
 		}

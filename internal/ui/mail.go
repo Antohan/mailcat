@@ -129,6 +129,9 @@ type mailScreen struct {
 	// readingItem — письмо, открытое в панели чтения: m из панели читает его
 	// ItemID/ChangeKey, а не строку под курсором (он может быть в другой панели).
 	readingItem mail.MessageSummary
+	// readingEvent — в панели просмотра встреча из «Сегодня» (UI-5): Esc
+	// возвращает на панель встреч, клавиши письма v/m/d не работают.
+	readingEvent bool
 	// marking — запрос UpdateItem в полёте: повторное нажатие m игнорируется.
 	marking bool
 	// deleting — запрос DeleteItem в полёте: повторное нажатие d (в том числе
@@ -387,8 +390,13 @@ func newMailScreen(a *App) *mailScreen {
 		switch event.Key() {
 		case tcell.KeyEsc:
 			// V-15: Esc из панели чтения — назад к списку (стрелки листают
-			// тело, поэтому выход на←/Esc, а не на стрелку).
-			s.app.tapp.SetFocus(s.messages)
+			// тело, поэтому выход на←/Esc, а не на стрелку). UI-5: открытая
+			// встреча возвращает на панель встреч (свёрнута — в список).
+			if s.readingEvent && !s.meetingsFolded {
+				s.focusMeetings()
+			} else {
+				s.app.tapp.SetFocus(s.messages)
+			}
 			s.app.showHint()
 			return nil
 		case tcell.KeyLeft:
@@ -412,13 +420,18 @@ func newMailScreen(a *App) *mailScreen {
 			if r := event.Rune(); r == 'h' || r == 'l' {
 				return nil
 			}
+			if !s.reading && !s.readingEvent {
+				break
+			}
+			// UI-5: g работает и для встречи; v/m/d — только для письма.
+			if r := event.Rune(); r == 'g' || r == 'G' {
+				s.app.showLinks(s.app.currentLinks, s.backToReading)
+				return nil
+			}
 			if !s.reading {
 				break
 			}
 			switch event.Rune() {
-			case 'g', 'G':
-				s.app.showLinks(s.app.currentLinks, s.backToReading)
-				return nil
 			case 'v', 'V':
 				s.app.showAttachments(s.app.currentAttachments, s.backToReading)
 				return nil
@@ -478,15 +491,33 @@ func newMailScreen(a *App) *mailScreen {
 	return s
 }
 
-// openMeeting — Enter на встрече панели «Сегодня» (UI-3): тот же экран
-// «Встреча», что в календаре; Esc возвращает в почту на эту панель.
+// openMeeting — Enter на встрече панели «Сегодня» (UI-5): описание
+// показывается в панели просмотра, без отдельного экрана.
 func (s *mailScreen) openMeeting() {
 	idx := s.meetings.Selected()
 	if idx < 0 || idx >= len(s.meetingsData) {
 		return
 	}
-	s.app.eventFromMail = true
-	s.app.calendar.showEvent(s.meetingsData[idx], s.backToMeetings)
+	ev := s.meetingsData[idx]
+	s.app.calendar.withEventBody(ev, func(body mail.EventBody) {
+		s.showReadingEvent(ev, body)
+	})
+}
+
+// showReadingEvent — встреча в панели просмотра (UI-5): то же содержание,
+// что отдельный экран «Встреча» (eventRender), поэтому g/прокрутка работают
+// там же. reading=false: клавиши письма (v/m/d) на встрече не действуют.
+func (s *mailScreen) showReadingEvent(ev mail.Event, body mail.EventBody) {
+	text, links := eventRender(ev, body)
+	s.reading = false
+	s.readingEvent = true
+	s.app.currentLinks = links
+	s.app.currentAttachments = nil
+	s.preview.SetText(text)
+	s.previewLinesDirty = true
+	s.preview.ScrollToBeginning()
+	s.app.tapp.SetFocus(s.preview)
+	s.app.showHint()
 }
 
 // openMeetingLinks — `g` на встрече панели «Сегодня»: ссылки описания
@@ -549,6 +580,7 @@ func (s *mailScreen) readMessage(row int) {
 func (s *mailScreen) showReading(m mail.Message) {
 	tail, links := messageView(m)
 	s.reading = true
+	s.readingEvent = false
 	s.readingItem = m.MessageSummary
 	s.preview.SetText(FormatMessageHeader(m) + "\n" + tail)
 	s.previewLinesDirty = true
@@ -766,6 +798,7 @@ func (s *mailScreen) applyDelete(itemID string, wasUnread bool) {
 	}
 	// Панель чтения: удалённого письма больше нет — черновик новой строки.
 	s.reading = false
+	s.readingEvent = false
 	s.readingItem = mail.MessageSummary{}
 	if s.restoreRow >= 0 && s.restoreRow < len(s.items) {
 		s.showPreview(s.itemRow(s.restoreRow))
@@ -1126,6 +1159,7 @@ func (s *mailScreen) selectFolder(id ews.FolderID, name string) {
 	}
 	s.rebuildPending = true
 	s.reading = false // V-15: смена папки — панель снова пустая, не старое письмо
+	s.readingEvent = false
 	s.preview.SetText(mutedText(previewEmptyHint))
 	s.previewLinesDirty = true
 	s.loadMessages()
@@ -1547,6 +1581,7 @@ func (s *mailScreen) showPreview(row int) {
 	// reading=false обязателен: иначе DrawFunc при resize перерисует в неё
 	// старое прочитанное письмо поверх черновика.
 	s.reading = false
+	s.readingEvent = false
 	idx := s.itemIndex(row)
 	if idx < 0 || idx >= len(s.items) {
 		return
