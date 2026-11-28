@@ -100,6 +100,7 @@ func (a *App) confirm(text string, buttons []string, onDone func(buttonIndex int
 		SetButtonStyle(tcell.StyleDefault.Background(colorButtonBg).Foreground(colorTextPrimary)).
 		SetButtonActivatedStyle(tcell.StyleDefault.Background(colorAccent).Foreground(colorOnAccent))
 	modal.Box.SetBackgroundColor(colorPanelBg)
+	modal.Box.SetBorderColor(colorTextSecondary)
 	a.pages.AddPage(pageConfirm, modal, true, true)
 	a.showHint()
 }
