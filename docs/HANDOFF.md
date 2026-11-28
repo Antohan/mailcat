@@ -1,21 +1,22 @@
 # mailcat — HANDOFF
 
 ## Дальше
-- Итерация 5 — `docs/PLAN-ITER5.md`. Первая задача — `/stage W-1` (правило 1 и policy-тест): читать раздел «Задачи», W-1 и «Инварианты».
+- Итерация 5 — `docs/PLAN-ITER5.md`. Следующая задача — `/stage W-2` (справочник EWS §12–13): читать раздел «Задачи», W-2, «Инварианты» и `docs/EWS-REFERENCE.md`; EWS — консультация `ews-specialist` до реализации.
 
 ## Сделано
-- Релиз итерации 4: merge `Release: итерация 4` в `main` (iter4: A-1…A-9, C-1…C-8; C-9 — вне плана `6c7c1f2`).
+- `5d7bea7` — iter5:W-1: правило 1 «чтение + две операции», policy-тесты.
 
 ## Открыто
-- Итерация 4 закрыта чисто: smoke S1–S7 и визуал V-35…V-53 подтверждены; 4 замечания МЕЛКО ревью не блокировали, правила — в «Не трогать».
+- W-1 закрыт без живого сервера; smoke S9–S15 — после W-3/W-4/UI-1 (`TESTING.md §5`).
+- `shortcut:` policy-тест проверяет имя операции, не FieldURI: ограничение `message:IsRead` закрепить golden-тестом W-3.
 
 ## Не трогать
-- `docs/ARCHITECTURE.md §4` целиком; схема аутентификации: выбирает сервер, транспорт лишь помнит (`ntlmChosen`), «basic принята» — только при 2xx.
-- Вложения — только `security.CreateUnique` (O_EXCL), имя без ведущих точек/пробелов, лимит 10 000, запись только `writeAttachment` (C-7), недописанный файл удаляется.
-- Усечение списка — `truncateEllipsis` до `tview.Escape` (C-4); скилл EWS повторяет справочник (`item:IsRead` — только в ответе `Default`, CalendarView без `SortOrder`), `policy_test.go` не ослаблять; календарь — тонкие линии 55/45, колонка недель день не выбирает, ширина 3 (V-52).
-- Опасные расширения — список в `SECURITY.md §4` и `dangerousExtensions`; проверяется последнее расширение.
+- `docs/ARCHITECTURE.md §4` — не ослаблять; §4.1: запись — ровно две операции (`UpdateItem`+`SetItemField` — только `message:IsRead`, `DeleteItem` — только `MoveToDeletedItems`, только по явному нажатию, не из фоновых горутин).
+- `policy_test.go` — запреты плюс разрешающий тест; `TestEWSSkillMatchesReference` не трогать.
+- Вложения — только `security.CreateUnique` (O_EXCL), имя без ведущих точек/пробелов, лимит 10 000, запись только `writeAttachment`, недописанный файл удаляется.
+- Усечение списка — `truncateEllipsis` до `tview.Escape`; календарь — тонкие линии 55/45, колонка недель день не выбирает, ширина 3.
+- Опасные расширения — `SECURITY.md §4` и `dangerousExtensions`; проверяется последнее расширение.
+- `#nosec` — ровно семь мест A-8 с причиной; нет gosec/govulncheck — FAIL с командой установки.
+- close-task.sh: журнал только на dev; сбой git — отказ до записи; CURRENT — первая непустая строка без `#`.
+- Ошибки doctor — только `security.Sanitize`; `ca_path` — `platform.CheckFilePerm`; `env-check.sh` вне `check.sh`.
 - Ревьюер и `ews-specialist` без shell (эксперт — без edit/webfetch); модель эксперта — `zai/glm-5.3`, ревьюер наследует сессию.
-- `#nosec` — ровно семь мест A-8 с причиной; инструменты ищутся PATH → `$GOBIN` → первый `$(go env GOPATH)/bin`; нет gosec/govulncheck — FAIL с командой установки.
-- close-task.sh: журнал только на dev; сбой git — отказ до записи; temp — mktemp рядом с планом; CURRENT — первая непустая строка без `#`.
-- Ошибки doctor — только `security.Sanitize`; ключи конфига по Config; `ca_path` — `platform.CheckFilePerm` (doctor — шаг 2); `env-check.sh` вне `check.sh`; числа `token-report.py` — в §2 AI-AGENT-PRACTICES.
-- Ревью iter4: в `opencode.json` права скриптов без `*` (glob авто-подтверждает цепочку); имена ключей конфига и локальные значения `doctor` — через `Sanitize`; `env-check.sh` проверяет у `security-reviewer` и deny `shell`.
