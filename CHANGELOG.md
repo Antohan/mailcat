@@ -2,6 +2,12 @@
 
 > Формат записи — «Журнал решений» в docs/PLAN-ITER5.md. Новые записи — сверху.
 
+## 2026-11-28 · iter5:W-2 · справочник EWS: прочитано и удалить
+
+- Сделано: в `docs/EWS-REFERENCE.md` §12–13 — точные конверты `UpdateItem` (`message:IsRead`) и `DeleteItem` (`MoveToDeletedItems`) с ответами; §9 — коды ошибок записи и единственное значение `DeleteType`; §10 — ссылки на официальные страницы; скилл `ews-reference` повторяет шаблоны.
+- Решения: после `UpdateItem` новый `ChangeKey` берётся из ответа; `ItemId@ChangeKey` обязателен при `AutoResolve`; `DeleteItem` ключ не требует, поведение с устаревшим ключом проверяется на живом сервере в W-4.
+- Отклонения от плана/золотых правил: нет.
+
 ## 2026-11-28 · iter5:W-1 · правило 1: чтение плюс две операции
 
 - Сделано: правило 1 разрешает `UpdateItem`/`SetItemField` (только признак прочитанности) и `DeleteItem` (только `MoveToDeletedItems`); обещание обновлено в AGENTS.md, README, SECURITY.md §7–8, ARCHITECTURE.md §1/§4.1/§7 и промптах агентов; `policy_test.go` — запреты минус три имени плюс `TestWriteEWSOperationsAreExplicit` (запись только в `internal/ews`, `DeleteType` только `MoveToDeletedItems`, включая testdata).
