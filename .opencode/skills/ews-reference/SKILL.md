@@ -72,6 +72,30 @@ GetAttachment (download):
 </m:GetAttachment>
 ```
 
+UpdateItem (mark read):
+```xml
+<m:UpdateItem ConflictResolution="AutoResolve" MessageDisposition="SaveOnly">
+  <m:ItemChanges>
+    <t:ItemChange>
+      <t:ItemId Id="..." ChangeKey="..."/>
+      <t:Updates>
+        <t:SetItemField>
+          <t:FieldURI FieldURI="message:IsRead"/>
+          <t:Message><t:IsRead>true</t:IsRead></t:Message>
+        </t:SetItemField>
+      </t:Updates>
+    </t:ItemChange>
+  </m:ItemChanges>
+</m:UpdateItem>
+```
+
+DeleteItem (to Deleted Items):
+```xml
+<m:DeleteItem DeleteType="MoveToDeletedItems">
+  <m:ItemIds><t:ItemId Id="..." ChangeKey="..."/></m:ItemIds>
+</m:DeleteItem>
+```
+
 CalendarView (meetings; NO IndexedPageItemView, SortOrder or
 Restriction, BaseShape=Default):
 ```xml
@@ -94,6 +118,14 @@ Restriction, BaseShape=Default):
 
 - Paging: the next `Offset` is `IndexedPagingOffset`; stop at
   `IncludesLastItemInRange="true"`.
+- UpdateItem requires `ItemId@ChangeKey` (AutoResolve); the response returns the
+  new `ChangeKey` in `m:Items/t:Message/t:ItemId` — keep it.
+- DeleteItem: `ChangeKey` optional, `DeleteType` only `MoveToDeletedItems`,
+  response has no `Items`.
+- Write errors: `ErrorChangeKeyRequired` (missing key),
+  `ErrorChangeKeyRequiredForWriteOperations` (stale),
+  `ErrorInvalidChangeKey` (unparseable), `ErrorItemNotFound`,
+  `ErrorCannotDeleteObject` (delegate).
 - CalendarView expands recurring meetings itself; `MyResponseType` is your own
   reply status (Accept/Tentative/Decline/NoResponseReceived).
 - GetItem returns attachments as metadata only (AttachmentId, Name,

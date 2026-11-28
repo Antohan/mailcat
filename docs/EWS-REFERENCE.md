@@ -266,8 +266,10 @@ m     = http://schemas.microsoft.com/exchange/services/2006/messages   (преф
 `deleteditems`, `outbox`, `junkemail`, `calendar`, `contacts`, `tasks`,
 `msgfolderroot`, `root`.
 
-**FieldURI, используемые в проекте** (и только они). `item:IsRead` приходит с
-`BaseShape` `Default` и в `AdditionalProperties` не запрашивается — HTTP 500 (§5).
+**FieldURI, используемые в проекте** (и только они). Элемент `t:IsRead`
+приходит с `BaseShape` `Default` и в `AdditionalProperties` не запрашивается —
+HTTP 500 (§5). Для записи существует только `FieldURI="message:IsRead"` (§12);
+`item:IsRead` как FieldURI не существует.
 
 Приходят в ответе (`BaseShape` `Default`):
 
@@ -303,6 +305,17 @@ m     = http://schemas.microsoft.com/exchange/services/2006/messages   (преф
 **SOAP-fault** (вместо ResponseMessage, при ошибках конверта):
 `soap:Envelope/soap:Body/soap:Fault/faultcode` + `faultstring` — тоже парсить.
 
+**Операции записи.** `DeleteType` — только `MoveToDeletedItems` (§13).
+Коды ошибок записи: `ErrorChangeKeyRequired` — у `ItemId` нет `ChangeKey`
+при `ConflictResolution="AutoResolve"` (значение по умолчанию, §12);
+`ErrorChangeKeyRequiredForWriteOperations` — `ChangeKey` отсутствует или
+устарел; `ErrorInvalidChangeKey` — `ChangeKey` не разбирается (пустой или
+битый base64); `ErrorItemNotFound` — письмо уже удалено или перемещено;
+`ErrorAccessDenied` — нет прав; `ErrorCannotDeleteObject` — удалить нельзя
+(делегат не может удалить письмо из чужого ящика через `MoveToDeletedItems`).
+После успешного `UpdateItem` у письма новый `ChangeKey` — он приходит
+в ответе (§12) и сохраняется.
+
 ## 10. Источники (официальные)
 
 - FindItem operation: https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/finditem-operation
@@ -313,6 +326,8 @@ m     = http://schemas.microsoft.com/exchange/services/2006/messages   (преф
 - Элементы EWS XML: https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/ews-xml-elements-in-exchange
 - Аутентификация и EWS: https://learn.microsoft.com/en-us/exchange/client-developer/exchange-web-services/authentication-and-ews-in-exchange
 - FieldURI: https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/fielduri
+- UpdateItem operation: https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/updateitem-operation
+- DeleteItem operation: https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/deleteitem-operation
 
 ## 11. GetItem — описание встречи (CalendarItem)
 
@@ -337,4 +352,86 @@ m     = http://schemas.microsoft.com/exchange/services/2006/messages   (преф
 (§8). `t:TextBody` — основной путь; `t:Body BodyType="Html"` — fallback,
 конвертация html2text, если TextBody пуст. `t:BodyType@BodyType="Best"`
 запрещён — тот же 500 `ErrorInvalidRequest`, что и в §6.
+
+## 12. UpdateItem — отметить прочитанным (message:IsRead)
+
+```xml
+<m:UpdateItem ConflictResolution="AutoResolve" MessageDisposition="SaveOnly">
+  <m:ItemChanges>
+    <t:ItemChange>
+      <t:ItemId Id="AAMkAGI..." ChangeKey="DwAAAB"/>
+      <t:Updates>
+        <t:SetItemField>
+          <t:FieldURI FieldURI="message:IsRead"/>
+          <t:Message>
+            <t:IsRead>true</t:IsRead>
+          </t:Message>
+        </t:SetItemField>
+      </t:Updates>
+    </t:ItemChange>
+  </m:ItemChanges>
+</m:UpdateItem>
+```
+
+Ответ:
+
+```xml
+<m:UpdateItemResponse>
+  <m:ResponseMessages>
+    <m:UpdateItemResponseMessage ResponseClass="Success">
+      <m:ResponseCode>NoError</m:ResponseCode>
+      <m:Items>
+        <t:Message>
+          <t:ItemId Id="AAMkAGI..." ChangeKey="DwAAAC..."/>
+        </t:Message>
+      </m:Items>
+    </m:UpdateItemResponseMessage>
+  </m:ResponseMessages>
+</m:UpdateItemResponse>
+```
+
+`ItemId@ChangeKey` обязателен: при `ConflictResolution="AutoResolve"` (значение
+по умолчанию) без него сервер отвечает `ErrorChangeKeyRequired`. Для
+message-элементов обязателен `MessageDisposition`; `SaveOnly` оставляет письмо
+в текущей папке. `SendMeetingInvitationsOrCancellations` относится только
+к встречам и не передаётся. `SetItemField` содержит ровно одно свойство:
+`FieldURI="message:IsRead"` и значение `t:Message/t:IsRead` (не `item:IsRead`).
+
+Ответ разбирается по локальному имени, как в §11: `Id` прежний, `ChangeKey` —
+новый. Новый ключ сохраняется: со старым следующий `UpdateItem` или
+`DeleteItem` получит ошибку устаревшего ключа (§9). `SuppressReadReceipts`
+(Exchange 2013 SP1) гасит отчёт о прочтении; в шаблоне не используется.
+
+## 13. DeleteItem — удалить в «Удалённые» (MoveToDeletedItems)
+
+```xml
+<m:DeleteItem DeleteType="MoveToDeletedItems">
+  <m:ItemIds>
+    <t:ItemId Id="AAMkAGI..." ChangeKey="DwAAAB"/>
+  </m:ItemIds>
+</m:DeleteItem>
+```
+
+`DeleteType` обязателен; в mailcat допустим только `MoveToDeletedItems`.
+`ChangeKey` для `DeleteItem` не обязателен; передаётся последний известный
+(из списка или из ответа §12). `SendMeetingCancellations` и
+`AffectedTaskOccurrences` обязательны только для встреч и задач; mailcat
+удаляет только письма и эти атрибуты не передаёт.
+
+Ответ — `m:DeleteItemResponse/m:ResponseMessages/m:DeleteItemResponseMessage`
+с `ResponseClass` и `ResponseCode`, элемента `Items` нет:
+
+```xml
+<m:DeleteItemResponse>
+  <m:ResponseMessages>
+    <m:DeleteItemResponseMessage ResponseClass="Success">
+      <m:ResponseCode>NoError</m:ResponseCode>
+    </m:DeleteItemResponseMessage>
+  </m:ResponseMessages>
+</m:DeleteItemResponse>
+```
+
+Письмо уходит в «Удалённые» и исчезает из текущей папки. Делегат, удаляющий
+письмо из чужого ящика через `MoveToDeletedItems`, получает
+`ErrorCannotDeleteObject`; обход через `MoveItem` правилом 1 запрещён.
 
