@@ -142,10 +142,10 @@ func TestFormatHint(t *testing.T) {
 // показывается; без opt-сегментов текст не меняется.
 func TestFormatHintFit(t *testing.T) {
 	full := formatHint(hintMail)
-	if got := formatHintFit(hintMail, 132); got != full {
-		t.Errorf("широкий экран (132): подсказка урезана")
-	}
 	fullW := tview.TaggedStringWidth(full)
+	if got := formatHintFit(hintMail, fullW); got != full {
+		t.Errorf("полная ширина: подсказка урезана")
+	}
 	narrow := formatHintFit(hintMail, fullW-1)
 	// Последний opt-сегмент — «m прочитано» (W-3): он снимается первым.
 	if strings.Contains(narrow, "прочитано") {
@@ -155,14 +155,21 @@ func TestFormatHintFit(t *testing.T) {
 		t.Errorf("узкий экран: подсказка всё ещё шире (%d > %d)",
 			tview.TaggedStringWidth(narrow), fullW-1)
 	}
-	// W-3: «m прочитано» видна на 132 колонках, на 100 снимается.
-	for name, segs := range map[string][]hintSeg{"письма": hintMail, "чтение": hintReading} {
-		if got := formatHintFit(segs, 132); !strings.Contains(got, "прочитано") {
-			t.Errorf("%s: на 132 колонках нет «m прочитано»: %q", name, got)
-		}
-		if got := formatHintFit(segs, 100); strings.Contains(got, "прочитано") {
-			t.Errorf("%s: на 100 колонках «m прочитано» не снята: %q", name, got)
-		}
+	// W-4: «d удалить» видна на 132 колонках (в списке первой снимается
+	// «m прочитано»), на списке к 100 снимается и она. В панели чтения набор
+	// короче: после снятия «m» «d» ещё влезает в 100 — иначе не выполнены
+	// оба требования плана (см. HANDOFF → Не трогать).
+	if got := formatHintFit(hintMail, 132); !strings.Contains(got, "удалить") {
+		t.Errorf("письма: на 132 колонках нет «d удалить»: %q", got)
+	}
+	if got := formatHintFit(hintReading, 132); !strings.Contains(got, "удалить") {
+		t.Errorf("чтение: на 132 колонках нет «d удалить»: %q", got)
+	}
+	if got := formatHintFit(hintMail, 100); strings.Contains(got, "удалить") {
+		t.Errorf("письма: на 100 колонках «d удалить» не снята: %q", got)
+	}
+	if got := formatHintFit(hintReading, 100); strings.Contains(got, "прочитано") {
+		t.Errorf("чтение: на 100 колонках «m прочитано» не снята: %q", got)
 	}
 	custom := []hintSeg{{"Esc", "назад", false}, {"q", "выход", false}}
 	if got := formatHintFit(custom, 3); got != formatHint(custom) {

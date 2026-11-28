@@ -110,6 +110,9 @@ type mailScreen struct {
 	readingItem mail.MessageSummary
 	// marking — запрос UpdateItem в полёте: повторное нажатие m игнорируется.
 	marking bool
+	// deleting — запрос DeleteItem в полёте: повторное нажатие d (в том числе
+	// второй Enter по «Удалить») запись не повторяет.
+	deleting bool
 
 	// V-17: полосы прокрутки списка и просмотра (tview своей полосы не имеет):
 	// offset/total знают Table и TextView, геометрию — их свежий rect.
@@ -325,6 +328,16 @@ func newMailScreen(a *App) *mailScreen {
 				}
 				return nil
 			}
+			if event.Rune() == 'd' || event.Rune() == 'D' {
+				row, _ := s.messages.GetSelection()
+				if idx := s.itemIndex(row); idx >= 0 {
+					s.confirmDelete(s.items[idx], func() {
+						s.app.tapp.SetFocus(s.messages)
+						s.app.showHint()
+					})
+				}
+				return nil
+			}
 		}
 		return tabHook(event)
 	})
@@ -360,6 +373,9 @@ func newMailScreen(a *App) *mailScreen {
 				return nil
 			case 'm', 'M':
 				s.markRead(s.readingItem)
+				return nil
+			case 'd', 'D':
+				s.confirmDelete(s.readingItem, s.backToReading)
 				return nil
 			}
 		}
@@ -507,6 +523,112 @@ func (s *mailScreen) decrementFolderUnread() {
 			s.updateListTitle()
 			return
 		}
+	}
+}
+
+// confirmDelete — d на письме: модал с отправителем и темой именно этого
+// письма. «Отмена» — первая кнопка (Enter по привычке отменяет), Esc даёт -1.
+// back возвращает фокус туда, откуда пришли.
+func (s *mailScreen) confirmDelete(m mail.MessageSummary, back func()) {
+	s.app.confirm(deleteConfirmText(m.From, m.Subject), []string{"Отмена", "Удалить"}, func(buttonIndex int) {
+		if buttonIndex != 1 {
+			back()
+			return
+		}
+		// Фокус сразу в список: удалённого письма на экране уже не будет.
+		s.app.tapp.SetFocus(s.messages)
+		s.app.showHint()
+		s.deleteMessage(m)
+	})
+}
+
+// deleteMessage — подтверждённое удаление: DeleteItem MoveToDeletedItems
+// (docs/EWS-REFERENCE.md §13). Запрос — только по явному подтверждению;
+// повторное нажатие во время запроса игнорируется; результат применяется к
+// строке по ItemID (список мог пересобраться, пока шёл запрос).
+func (s *mailScreen) deleteMessage(m mail.MessageSummary) {
+	if s.deleting || m.ItemID == "" {
+		return
+	}
+	s.deleting = true
+	itemID, changeKey, wasUnread := m.ItemID, m.ChangeKey, !m.IsRead
+	go func() {
+		err := s.app.client.DeleteMessage(s.app.ctx, itemID, changeKey)
+		if err != nil {
+			s.app.tapp.QueueUpdateDraw(func() {
+				s.deleting = false
+				s.app.log.Warn("удаление письма не удалось", "err", err.Error())
+				var respErr *ews.ResponseError
+				if errors.As(err, &respErr) && respErr.UserHint() != "" {
+					err = fmt.Errorf("%w — %s", err, respErr.UserHint())
+				}
+				s.app.showError(err)
+			})
+			return
+		}
+		s.app.tapp.QueueUpdateDraw(func() {
+			s.deleting = false
+			s.setConn(true)
+			s.applyDelete(itemID, wasUnread)
+			// Без темы и адресов: лог не должен хранить содержимое почты.
+			s.app.log.Info("письмо удалено в «Удалённые»", "item_id", itemID)
+			s.app.setStatus("Удалено в «Удалённые»")
+		})
+	}()
+}
+
+// applyDelete — результат DeleteItem по ItemID: строка исчезает, выделение
+// уходит к соседнему письму, total и offset следующей страницы уменьшаются на
+// 1; счётчик непрочитанных — только если удалённое было непрочитанным.
+// Открытое удалённое письмо панель заменяет черновиком новой строки.
+func (s *mailScreen) applyDelete(itemID string, wasUnread bool) {
+	idx := -1
+	for i := range s.items {
+		if s.items[i].ItemID == itemID {
+			idx = i
+			break
+		}
+	}
+	reading := s.reading && s.readingItem.ItemID == itemID
+	if idx < 0 && !reading {
+		return
+	}
+	if idx >= 0 {
+		s.items = append(s.items[:idx], s.items[idx+1:]...)
+		if s.totalInView > 0 {
+			s.totalInView--
+		}
+		if s.offset > 0 {
+			s.offset--
+		}
+		if wasUnread {
+			s.decrementFolderUnread() // внутри — updateListTitle
+		} else {
+			s.updateListTitle()
+		}
+		// Сосед по месту удалённого: следующая строка, у последней — предыдущая.
+		s.restoreRow = idx
+		if s.restoreRow >= len(s.items) {
+			s.restoreRow = len(s.items) - 1
+		}
+		s.restoreID = ""
+		if s.restoreRow >= 0 {
+			s.restoreID = s.items[s.restoreRow].ItemID
+		}
+		s.restoreScroll, _ = s.messages.GetOffset()
+		s.rebuildRows(s.items)
+	}
+	if !reading {
+		return
+	}
+	// Панель чтения: удалённого письма больше нет — черновик новой строки.
+	s.reading = false
+	s.readingItem = mail.MessageSummary{}
+	if s.restoreRow >= 0 && s.restoreRow < len(s.items) {
+		s.showPreview(s.itemRow(s.restoreRow))
+	} else {
+		s.preview.SetText(mutedText(previewEmptyHint))
+		s.previewLinesDirty = true
 	}
 }
 

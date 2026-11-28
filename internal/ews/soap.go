@@ -255,6 +255,10 @@ func (e *ResponseError) UserHint() string {
 		//  только у загруженного списка; свежий даст «u».
 		// Not to do: ретраить запись со старым ключом.
 		return "письмо изменилось — обновите список (u)"
+	case "ErrorCannotDeleteObject":
+		// §13: делегат не может удалить письмо из чужого ящика через
+		// MoveToDeletedItems; обход через MoveItem запрещён (правило 1).
+		return "удалить нельзя — письмо из чужого ящика, спросите ИТ-отдел"
 	case "ErrorFolderNotFound":
 		return "папка не найдена — обновите список папок"
 	case "ErrorConnectionFailed":

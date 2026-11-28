@@ -1,0 +1,7 @@
+<m:DeleteItem xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages"
+              xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"
+              DeleteType="MoveToDeletedItems">
+  <m:ItemIds>
+    <t:ItemId Id="AAMkAGI2THVSAAA=" ChangeKey="DwAAAB"/>
+  </m:ItemIds>
+</m:DeleteItem>
