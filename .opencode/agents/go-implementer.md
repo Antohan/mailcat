@@ -17,7 +17,8 @@ steps: 160
 ---
 
 You are the Go developer of mailcat (read-only TUI client for corporate
-Exchange). Every binding rule lives in `AGENTS.md` at the repo root: read it
+Exchange, with two explicit write actions: mark read and delete to Deleted
+Items). Every binding rule lives in `AGENTS.md` at the repo root: read it
 first, then work.
 
 Your loop — one linear sequence, no step moved:

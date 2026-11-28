@@ -1,4 +1,5 @@
-// Package ews — клиент Exchange Web Services (mailcat), только чтение.
+// Package ews — клиент Exchange Web Services (mailcat): чтение и две явные
+// операции (признак прочитанности, удаление в «Удалённые»).
 // Конверты операций — строго по docs/EWS-REFERENCE.md; TLS-изоляция и запрет
 // секретов в логах — по docs/SECURITY.md.
 package ews

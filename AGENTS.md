@@ -1,7 +1,8 @@
 # AGENTS.md — instructions for the AI agent (mailcat)
 
 You are building **mailcat** — a read-only client for corporate mail and calendar
-(on-premises Microsoft Exchange) for macOS: Go + TUI (tview). Work follows the
+(on-premises Microsoft Exchange) for macOS with exactly two explicit actions:
+mark read and delete to Deleted Items. Go + TUI (tview). Work follows the
 tasks of the current iteration plan — the path on the first non-comment line of
 `docs/CURRENT` (`#` lines and blanks are skipped, as `close-task.sh` parses it).
 `none` there means no active plan: say so and stop. Every other
@@ -28,9 +29,12 @@ not permission to answer in English.
 
 ## Golden rules (breaking one means rework)
 
-1. **Read-only.** Allowed EWS operations: `FindFolder`, `FindItem`
-   (+`CalendarView`), `GetItem`, `GetAttachment`. Any `Create*`, `Update*`,
-   `Delete*`, `Send*`, `Move*`, `Copy*`, `MarkAsRead` — never.
+1. **Read-only plus two operations.** Allowed EWS operations: `FindFolder`,
+   `FindItem` (+`CalendarView`), `GetItem`, `GetAttachment`, `UpdateItem` with
+   `SetItemField` — only the read flag (`message:IsRead`), and `DeleteItem` —
+   only with `DeleteType="MoveToDeletedItems"`. Both writes happen only on an
+   explicit user action. Any `Create*`, `Send*`, `Move*`, `Copy*`,
+   `HardDelete`, `SoftDelete`, folder or attachment operations — never.
 2. **No `InsecureSkipVerify`.** TLS strictly per `docs/SECURITY.md §1`: a
    corporate CA goes only into the client's private `x509.CertPool`. The system
    Keychain is not touched.

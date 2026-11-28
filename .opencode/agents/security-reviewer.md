@@ -35,7 +35,8 @@ Procedure:
    - `InsecureSkipVerify`, `RootCAs: nil` when `ca_path` is set, global
      `http.Client` outside `internal/ews`;
    - EWS text reaching tview around `security.Sanitize` / `tview.Escape`;
-   - EWS operations outside the read-only whitelist;
+   - EWS operations outside the whitelist (reads, `UpdateItem` read flag,
+     `DeleteItem` MoveToDeletedItems only);
    - password or secrets in logs, errors, config;
    - `os/exec` calls with unvalidated arguments (attachment names, URLs);
    - opening or downloading without limits and confirmation.
