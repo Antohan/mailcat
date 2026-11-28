@@ -5,6 +5,7 @@ package ui
 // QueueUpdateDraw), поэтому мьютекс не нужен (ARCHITECTURE.md §3).
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -104,6 +105,11 @@ type mailScreen struct {
 	// шапка подробная (Тема/От/Кому/Дата) собирается один раз в showReading,
 	// от ширины она не зависит. reading=false — в панели черновик строки.
 	reading bool
+	// readingItem — письмо, открытое в панели чтения: m из панели читает его
+	// ItemID/ChangeKey, а не строку под курсором (он может быть в другой панели).
+	readingItem mail.MessageSummary
+	// marking — запрос UpdateItem в полёте: повторное нажатие m игнорируется.
+	marking bool
 
 	// V-17: полосы прокрутки списка и просмотра (tview своей полосы не имеет):
 	// offset/total знают Table и TextView, геометрию — их свежий rect.
@@ -312,6 +318,13 @@ func newMailScreen(a *App) *mailScreen {
 				s.openLinks(row)
 				return nil
 			}
+			if event.Rune() == 'm' || event.Rune() == 'M' {
+				row, _ := s.messages.GetSelection()
+				if idx := s.itemIndex(row); idx >= 0 {
+					s.markRead(s.items[idx])
+				}
+				return nil
+			}
 		}
 		return tabHook(event)
 	})
@@ -345,6 +358,9 @@ func newMailScreen(a *App) *mailScreen {
 			case 'v', 'V':
 				s.app.showAttachments(s.app.currentAttachments, s.backToReading)
 				return nil
+			case 'm', 'M':
+				s.markRead(s.readingItem)
+				return nil
 			}
 		}
 		return tabHook(event)
@@ -374,6 +390,7 @@ func (s *mailScreen) readMessage(row int) {
 func (s *mailScreen) showReading(m mail.Message) {
 	tail, links := messageView(m)
 	s.reading = true
+	s.readingItem = m.MessageSummary
 	s.preview.SetText(FormatMessageHeader(m) + "\n" + tail)
 	s.previewLinesDirty = true
 	s.app.currentLinks = links
@@ -408,6 +425,89 @@ func (s *mailScreen) loadMessage(idx int, done func(mail.Message)) {
 			done(full)
 		})
 	}()
+}
+
+// markRead — m: отметка письма прочитанным на сервере (UpdateItem §12).
+// Запрос — только по явному нажатию из обработчиков m; результат применяется
+// к строке по ItemID: список мог пересобраться по u, пока шёл запрос.
+func (s *mailScreen) markRead(m mail.MessageSummary) {
+	if s.marking || m.ItemID == "" {
+		return
+	}
+	if m.IsRead {
+		s.app.setStatus("Уже прочитано")
+		return
+	}
+	s.marking = true
+	itemID, changeKey := m.ItemID, m.ChangeKey
+	go func() {
+		newKey, err := s.app.client.MarkRead(s.app.ctx, itemID, changeKey)
+		if err != nil {
+			s.app.tapp.QueueUpdateDraw(func() {
+				s.marking = false
+				s.app.log.Warn("отметка прочитанным не удалась", "err", err.Error())
+				var respErr *ews.ResponseError
+				if errors.As(err, &respErr) && respErr.UserHint() != "" {
+					err = fmt.Errorf("%w — %s", err, respErr.UserHint())
+				}
+				s.app.showError(err)
+			})
+			return
+		}
+		s.app.tapp.QueueUpdateDraw(func() {
+			s.marking = false
+			s.setConn(true)
+			s.applyRead(itemID, newKey)
+			// Без темы и адресов: лог не должен хранить содержимое почты.
+			s.app.log.Info("письмо отмечено прочитанным", "item_id", itemID)
+			s.app.setStatus("Отмечено прочитанным")
+		})
+	}()
+}
+
+// applyRead — результат UpdateItem по ItemID (инвариант «строка ↔ элемент»):
+// письмо становится прочитанным, ChangeKey — из ответа (§12); счётчик папки
+// и заголовок списка уменьшаются на 1. Строки нет (список пересобрался) —
+// только ChangeKey открытого в панели письма.
+func (s *mailScreen) applyRead(itemID, newKey string) {
+	if s.readingItem.ItemID == itemID {
+		s.readingItem.ChangeKey = newKey
+		s.readingItem.IsRead = true
+	}
+	for i := range s.items {
+		if s.items[i].ItemID != itemID {
+			continue
+		}
+		s.items[i].IsRead = true
+		s.items[i].ChangeKey = newKey
+		if i < len(s.itemRows) {
+			if c := s.messages.GetCell(s.itemRows[i], 0); c != nil {
+				// Текст (точку) DrawFunc пересобирает из s.items; здесь — цвет
+				// и жирность строки, которые он не трогает.
+				c.SetTextColor(colorTextPrimary).SetAttributes(0)
+			}
+		}
+		s.decrementFolderUnread()
+		return
+	}
+}
+
+// decrementFolderUnread уменьшает счётчик непрочитанных открытой папки на 1
+// без пересборки списка (как тик watcher'а): курсор и прокрутка на месте.
+func (s *mailScreen) decrementFolderUnread() {
+	for _, list := range [][]mail.Folder{s.mainFolders, s.techFolders} {
+		for i := range list {
+			if !s.isActiveFolder(list[i]) {
+				continue
+			}
+			if list[i].UnreadCount > 0 {
+				list[i].UnreadCount--
+			}
+			s.refreshFolderRow(list[i])
+			s.updateListTitle()
+			return
+		}
+	}
 }
 
 // openLinks — g на списке: реестр ссылок выбранного письма. В сводке FindItem

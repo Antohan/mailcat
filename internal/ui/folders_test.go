@@ -29,6 +29,8 @@ func mockFixture(t *testing.T, reqBody string) []byte {
 	t.Helper()
 	var file string
 	switch {
+	case strings.Contains(reqBody, "UpdateItem"):
+		file = "updateitem_response.xml"
 	case strings.Contains(reqBody, "FindFolder"):
 		file = "findfolder_response.xml"
 	case strings.Contains(reqBody, "GetItem"):

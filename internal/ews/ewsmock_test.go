@@ -53,6 +53,8 @@ func newEWSMockMode(t *testing.T, mode string) *ewsMock {
 func serveFixture(t *testing.T, w http.ResponseWriter, reqBody string) {
 	t.Helper()
 	switch {
+	case strings.Contains(reqBody, "UpdateItem"):
+		_, _ = w.Write(fixture(t, "updateitem_response.xml"))
 	case strings.Contains(reqBody, "FindFolder"):
 		_, _ = w.Write(fixture(t, "findfolder_response.xml"))
 	case strings.Contains(reqBody, "GetItem"):

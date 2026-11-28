@@ -1,0 +1,17 @@
+<m:UpdateItem xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages"
+              xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"
+              ConflictResolution="AutoResolve" MessageDisposition="SaveOnly">
+  <m:ItemChanges>
+    <t:ItemChange>
+      <t:ItemId Id="AAMkAGI2THVSAAA=" ChangeKey="DwAAAB"/>
+      <t:Updates>
+        <t:SetItemField>
+          <t:FieldURI FieldURI="message:IsRead"/>
+          <t:Message>
+            <t:IsRead>true</t:IsRead>
+          </t:Message>
+        </t:SetItemField>
+      </t:Updates>
+    </t:ItemChange>
+  </m:ItemChanges>
+</m:UpdateItem>

@@ -142,17 +142,27 @@ func TestFormatHint(t *testing.T) {
 // показывается; без opt-сегментов текст не меняется.
 func TestFormatHintFit(t *testing.T) {
 	full := formatHint(hintMail)
-	if got := formatHintFit(hintMail, 120); got != full {
-		t.Errorf("широкий экран: подсказка урезана")
+	if got := formatHintFit(hintMail, 132); got != full {
+		t.Errorf("широкий экран (132): подсказка урезана")
 	}
 	fullW := tview.TaggedStringWidth(full)
 	narrow := formatHintFit(hintMail, fullW-1)
-	if strings.Contains(narrow, "панели") {
+	// Последний opt-сегмент — «m прочитано» (W-3): он снимается первым.
+	if strings.Contains(narrow, "прочитано") {
 		t.Errorf("узкий экран: необязательный сегмент не снят: %q", narrow)
 	}
 	if tview.TaggedStringWidth(narrow) > fullW-1 {
 		t.Errorf("узкий экран: подсказка всё ещё шире (%d > %d)",
 			tview.TaggedStringWidth(narrow), fullW-1)
+	}
+	// W-3: «m прочитано» видна на 132 колонках, на 100 снимается.
+	for name, segs := range map[string][]hintSeg{"письма": hintMail, "чтение": hintReading} {
+		if got := formatHintFit(segs, 132); !strings.Contains(got, "прочитано") {
+			t.Errorf("%s: на 132 колонках нет «m прочитано»: %q", name, got)
+		}
+		if got := formatHintFit(segs, 100); strings.Contains(got, "прочитано") {
+			t.Errorf("%s: на 100 колонках «m прочитано» не снята: %q", name, got)
+		}
 	}
 	custom := []hintSeg{{"Esc", "назад", false}, {"q", "выход", false}}
 	if got := formatHintFit(custom, 3); got != formatHint(custom) {

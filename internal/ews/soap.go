@@ -249,6 +249,12 @@ func (e *ResponseError) UserHint() string {
 		return "нет прав на операцию — спросите ИТ-отдел"
 	case "ErrorItemNotFound":
 		return "письмо удалено или перемещено — обновите список"
+	case "ErrorChangeKeyRequiredForWriteOperations", "ErrorInvalidChangeKey":
+		// WHY: ключ письма устарел или битый — повторять запись бессмысленно.
+		// Why: ChangeKey из ответа UpdateItem (EWS-REFERENCE.md §12) есть
+		//  только у загруженного списка; свежий даст «u».
+		// Not to do: ретраить запись со старым ключом.
+		return "письмо изменилось — обновите список (u)"
 	case "ErrorFolderNotFound":
 		return "папка не найдена — обновите список папок"
 	case "ErrorConnectionFailed":
