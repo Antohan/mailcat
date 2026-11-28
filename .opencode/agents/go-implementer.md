@@ -7,7 +7,9 @@ mode: primary
 # The provider prefix is mandatory: a bare id does not resolve and the agent
 # silently disappears from the picker (observed). The deepseek provider needs
 # a funded API key (`opencode auth login`), otherwise the same silent loss.
-model: deepseek/deepseek-flash
+# 1) deepseek/deepseek-flash
+# 2) opencode/deepseek-v4.1-flash-free
+model: opencode/deepseek-v4.1-flash-free
 # Hang guard, not a task budget. 160: measured in iteration 3.1, a task needs
 # 80 steps on average (median 71, p90 160); the earlier cap of 40 cut 43% of
 # sessions mid-task and forced a restart per task.
