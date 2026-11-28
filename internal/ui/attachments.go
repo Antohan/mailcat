@@ -89,6 +89,17 @@ func (a *App) confirm(text string, buttons []string, onDone func(buttonIndex int
 			a.pages.RemovePage(pageConfirm)
 			onDone(buttonIndex)
 		})
+	// WHY (UI-4): tview.NewModal/NewForm по умолчанию красят окно, форму и
+	// кнопку с фокусом в Styles.ContrastBackgroundColor и Styles.PrimaryTextColor
+	// — окно становится сплошной акцентной заливкой. Окно — карточка на
+	// поверхности панелей, акцент только у кнопки с фокусом.
+	// Не делать: менять глобальный ContrastBackgroundColor — он держит пару
+	// «текст выделения» в theme_test.go.
+	modal.SetBackgroundColor(colorPanelBg).
+		SetTextColor(colorTextPrimary).
+		SetButtonStyle(tcell.StyleDefault.Background(colorButtonBg).Foreground(colorTextPrimary)).
+		SetButtonActivatedStyle(tcell.StyleDefault.Background(colorAccent).Foreground(colorOnAccent))
+	modal.Box.SetBackgroundColor(colorPanelBg)
 	a.pages.AddPage(pageConfirm, modal, true, true)
 	a.showHint()
 }
