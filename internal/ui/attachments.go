@@ -108,8 +108,8 @@ func (a *App) confirm(text string, buttons []string, onDone func(buttonIndex int
 // confirmDangerous просит явного подтверждения для опасного расширения
 // (PLAN.md этап 3: предупреждение перед открытием).
 func (a *App) confirmDangerous(name string, onYes func()) {
-	a.confirm(dangerousConfirmText(name), []string{"Открыть (риск)", "Отмена"}, func(buttonIndex int) {
-		if buttonIndex == 0 {
+	a.confirm(dangerousConfirmText(name), []string{"Отмена", "Открыть (риск)"}, func(buttonIndex int) {
+		if buttonIndex == 1 {
 			onYes()
 			return
 		}

@@ -6,6 +6,7 @@ package security
 // русским сообщением, объясняющим, какое правило нарушено.
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -31,9 +32,52 @@ var forbiddenEWSOps = []string{
 // UpdateItem с SetItemField (признак прочитанности) и DeleteItem.
 var allowedWriteEWSOps = []string{"UpdateItem", "DeleteItem", "SetItemField"}
 
-// forbiddenDeleteTypes — значения DeleteType, кроме MoveToDeletedItems
+// allowedDeleteType — единственное допустимое значение DeleteType
+// (AGENTS.md, правило 1; EWS-REFERENCE.md §13).
+const allowedDeleteType = "MoveToDeletedItems"
+
+// forbiddenDeleteTypes — значения DeleteType, кроме allowedDeleteType
 // (AGENTS.md, правило 1).
 var forbiddenDeleteTypes = []string{"HardDelete", "SoftDelete"}
+
+// deleteTypeViolation возвращает описание нарушения правила 1 или "":
+// запрещённое значение (HardDelete/SoftDelete) в любом литерале и любое
+// значение DeleteType, кроме MoveToDeletedItems, — и XML-атрибут
+// (DeleteType="…"), и поле структуры запроса (DeleteType: "…").
+func deleteTypeViolation(s string) string {
+	for _, dt := range forbiddenDeleteTypes {
+		if strings.Contains(s, dt) {
+			return fmt.Sprintf("значение DeleteType %q — допустим только %s (AGENTS.md, правило 1)", dt, allowedDeleteType)
+		}
+	}
+	for _, sep := range []string{"DeleteType=", "DeleteType:"} {
+		rest := s
+		for {
+			i := strings.Index(rest, sep)
+			if i < 0 {
+				break
+			}
+			rest = strings.TrimLeft(rest[i+len(sep):], " \t")
+			if rest == "" {
+				break
+			}
+			quote := rest[0]
+			if quote != '"' && quote != '\'' {
+				continue // значение не строка — поле структуры ловится в AST
+			}
+			body := rest[1:]
+			j := strings.IndexByte(body, quote)
+			if j < 0 {
+				break
+			}
+			if v := body[:j]; v != allowedDeleteType {
+				return fmt.Sprintf("значение DeleteType %q — допустим только %s (AGENTS.md, правило 1)", v, allowedDeleteType)
+			}
+			rest = body[j+1:]
+		}
+	}
+	return ""
+}
 
 // allowedModules — одобренные прямые зависимости (AGENTS.md, таблица).
 var allowedModules = []string{
@@ -104,13 +148,8 @@ func TestReadOnlyEWSOperations(t *testing.T) {
 				t.Errorf("internal/ews/testdata/%s: EWS-операция %q вне whitelist правила 1 (AGENTS.md)", e.Name(), op)
 			}
 		}
-		for _, dt := range forbiddenDeleteTypes {
-			if strings.Contains(string(data), dt) {
-				t.Errorf("internal/ews/testdata/%s: DeleteType %q — допустим только MoveToDeletedItems (AGENTS.md, правило 1)", e.Name(), dt)
-			}
-		}
-		if strings.Contains(string(data), "DeleteType=") && !strings.Contains(string(data), `DeleteType="MoveToDeletedItems"`) {
-			t.Errorf("internal/ews/testdata/%s: значение DeleteType — допустим только MoveToDeletedItems (AGENTS.md, правило 1)", e.Name())
+		if msg := deleteTypeViolation(string(data)); msg != "" {
+			t.Errorf("internal/ews/testdata/%s: %s", e.Name(), msg)
 		}
 	}
 }
@@ -118,7 +157,7 @@ func TestReadOnlyEWSOperations(t *testing.T) {
 // TestWriteEWSOperationsAreExplicit проверяет исключение из read-only:
 // из операций записи в коде допустимы только UpdateItem, DeleteItem и
 // SetItemField, причём только в internal/ews; DeleteType принимает только
-// MoveToDeletedItems.
+// MoveToDeletedItems — во всех пакетах.
 // shortcut: проверяется имя операции, не FieldURI — ограничение
 // message:IsRead закрепляет golden-тест W-3.
 func TestWriteEWSOperationsAreExplicit(t *testing.T) {
@@ -129,38 +168,70 @@ func TestWriteEWSOperationsAreExplicit(t *testing.T) {
 		inEWS := strings.HasPrefix(rel, "internal/ews/")
 		f := parsedFile(t, path)
 		ast.Inspect(f, func(n ast.Node) bool {
-			lit, ok := n.(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
-				return true
-			}
-			s, err := strconv.Unquote(lit.Value)
-			if err != nil {
-				return true
-			}
-			for _, op := range allOps {
-				if !strings.Contains(s, op) {
-					continue
+			switch node := n.(type) {
+			case *ast.KeyValueExpr:
+				// Поле DeleteType структуры запроса — значение по белому
+				// списку, независимо от пакета.
+				if id, ok := node.Key.(*ast.Ident); ok && id.Name == "DeleteType" {
+					lit, ok := node.Value.(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						// Не литерал — белый список не проверить, значит запрет.
+						t.Errorf("%s: значение DeleteType задано не литералом — допустим только %s (AGENTS.md, правило 1)", rel, allowedDeleteType)
+					} else if msg := deleteTypeViolation("DeleteType: " + lit.Value); msg != "" {
+						t.Errorf("%s: %s", rel, msg)
+					}
 				}
-				switch {
-				case !slices.Contains(allowedWriteEWSOps, op):
-					t.Errorf("%s: операция записи %q вне whitelist правила 1 (AGENTS.md)", rel, op)
-				case !inEWS:
-					t.Errorf("%s: операция записи %q допустима только в internal/ews (AGENTS.md, правило 1)", rel, op)
+			case *ast.BasicLit:
+				if node.Kind != token.STRING {
+					return true
 				}
-			}
-			if !inEWS {
-				return true
-			}
-			for _, dt := range forbiddenDeleteTypes {
-				if strings.Contains(s, dt) {
-					t.Errorf("%s: DeleteType %q — допустим только MoveToDeletedItems (AGENTS.md, правило 1)", rel, dt)
+				s, err := strconv.Unquote(node.Value)
+				if err != nil {
+					return true
 				}
-			}
-			if strings.Contains(s, "DeleteType=") && !strings.Contains(s, `DeleteType="MoveToDeletedItems"`) {
-				t.Errorf("%s: значение DeleteType — допустим только MoveToDeletedItems (AGENTS.md, правило 1)", rel)
+				for _, op := range allOps {
+					if !strings.Contains(s, op) {
+						continue
+					}
+					switch {
+					case !slices.Contains(allowedWriteEWSOps, op):
+						t.Errorf("%s: операция записи %q вне whitelist правила 1 (AGENTS.md)", rel, op)
+					case !inEWS:
+						t.Errorf("%s: операция записи %q допустима только в internal/ews (AGENTS.md, правило 1)", rel, op)
+					}
+				}
+				// DeleteType — во всех пакетах, до выхода по inEWS.
+				if msg := deleteTypeViolation(s); msg != "" {
+					t.Errorf("%s: %s", rel, msg)
+				}
 			}
 			return true
 		})
+	}
+}
+
+// TestDeleteTypeViolation — таблица белого списка DeleteType: запрещённые
+// значения, XML-атрибут и поле структуры с иным значением — нарушение;
+// MoveToDeletedItems — нет.
+func TestDeleteTypeViolation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		s    string
+		want bool
+	}{
+		{"HardDelete в литерале", "HardDelete", true},
+		{"SoftDelete в литерале", "SoftDelete", true},
+		{`XML DeleteType="SoftDelete"`, `DeleteType="SoftDelete"`, true},
+		{"XML в одинарных кавычках", "DeleteType='SoftDelete'", true},
+		{"второе вхождение", `DeleteType="MoveToDeletedItems" DeleteType="DeleteAll"`, true},
+		{"поле структуры с иным значением", `DeleteType: "DeleteAll"`, true},
+		{"MoveToDeletedItems", "MoveToDeletedItems", false},
+		{`XML DeleteType="MoveToDeletedItems"`, `DeleteType="MoveToDeletedItems"`, false},
+		{"поле структуры MoveToDeletedItems", `DeleteType: "MoveToDeletedItems"`, false},
+	} {
+		if got := deleteTypeViolation(tc.s) != ""; got != tc.want {
+			t.Errorf("%s: deleteTypeViolation(%q) = %v, хотим %v", tc.name, tc.s, got, tc.want)
+		}
 	}
 }
 

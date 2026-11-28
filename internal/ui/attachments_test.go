@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
 
 	"mailcat/internal/security"
 )
@@ -103,6 +104,33 @@ func TestConfirmModalStyle(t *testing.T) {
 
 	a.tapp.Stop()
 	<-done
+}
+
+// TestConfirmDangerousEnterCancels (T-1): «Отмена» — первая кнопка, поэтому
+// Enter по привычке не открывает опасное вложение (Esc тоже отменяет).
+func TestConfirmDangerousEnterCancels(t *testing.T) {
+	a := newTestApp(t)
+	a.pages.AddPage(pageAttachments, tview.NewBox(), true, true)
+	opened := false
+	a.confirmDangerous("report.pdf.exe", func() { opened = true })
+
+	modal, ok := a.pages.GetPage(pageConfirm).(*tview.Modal)
+	if !ok {
+		t.Fatal("модал подтверждения не открыт")
+	}
+	// Фокус по умолчанию — первая кнопка, как в запущенном приложении.
+	modal.SetFocus(0)
+	var setFocus func(p tview.Primitive)
+	setFocus = func(p tview.Primitive) { p.Focus(setFocus) }
+	modal.Focus(setFocus)
+	modal.InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), setFocus)
+
+	if opened {
+		t.Error("Enter открыл опасное вложение")
+	}
+	if a.pages.HasPage(pageConfirm) {
+		t.Error("модал не закрыт после Enter")
+	}
 }
 
 func TestWriteAttachmentRemovesPartialFile(t *testing.T) {
