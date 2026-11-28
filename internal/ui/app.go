@@ -66,12 +66,15 @@ var (
 	hintCalendarAgenda = []hintSeg{{"↑↓", "встреча", false}, {"Enter", "детали", false}, {"Esc", "к сетке", false}, {"g", "ссылки", false}, {"t", "сегодня", true}, {"1/2", "экран", false}, {"q", "выход", false}}
 	// UI-2: панель «Сегодня» — только работающие на ней клавиши (u здесь нет:
 	// обновление дня — из списка писем).
-	hintMeetings = []hintSeg{{"↑↓", "встреча", false}, {"Esc", "к письмам", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintMeetings = []hintSeg{{"↑↓", "встреча", false}, {"Enter", "детали", false}, {"Esc", "к письмам", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
 	hintDetails  = []hintSeg{{"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"1/2", "экран", false}, {"q", "выход", false}}
 	// V-15: панель чтения — стрелки листают тело, v/g работают без ухода
 	// на отдельную страницу.
-	hintReading     = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"d", "удалить", true}, {"m", "прочитано", true}, {"1/2", "экран", false}, {"q", "выход", false}}
-	hintEvent       = []hintSeg{{"Esc", "к календарю", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintReading = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"d", "удалить", true}, {"m", "прочитано", true}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintEvent   = []hintSeg{{"Esc", "к календарю", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	// UI-3: та же страница, открытая из почтовой панели «Сегодня», возвращает
+	// в почту — меняется только подпись Esc.
+	hintEventMail   = []hintSeg{{"Esc", "к встречам", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
 	hintLinks       = []hintSeg{{"Enter", "открыть", false}, {"Esc", "назад", false}}
 	hintAttachments = []hintSeg{{"s", "сохранить", false}, {"o", "открыть", false}, {"Esc", "назад", false}}
 	hintConfirm     = []hintSeg{{"←→", "выбор", false}, {"Enter", "подтвердить", false}}
@@ -109,6 +112,10 @@ type App struct {
 	topLeft *tview.TextView
 	detail  *tview.TextView // экран деталей письма (страница pageDetails)
 	event   *tview.TextView // экран деталей встречи (страница pageEvent)
+	// UI-3: возврат со страницы встречи — колбэком (инвариант плана);
+	// eventFromMail — подпись Esc «к встречам» вместо «к календарю».
+	eventBack     func()
+	eventFromMail bool
 
 	// Колонка чтения письма (V-5, П.1): спейсеры по бокам a.detail; ширина
 	// readWidth по центру или вся ширина минус поля на узком терминале.
@@ -293,7 +300,9 @@ func New(cfg *config.Config, client *ews.Client, log *slog.Logger) *App {
 	event.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		switch event.Key() {
 		case tcell.KeyEsc:
-			a.pages.SwitchToPage(pageCalendar)
+			// UI-3: возврат — колбэком открывшего экрана, а не жёстко
+			// в календарь (инвариант плана).
+			a.eventBack()
 			a.showHint()
 			return nil
 		case tcell.KeyRune:
@@ -309,6 +318,12 @@ func New(cfg *config.Config, client *ews.Client, log *slog.Logger) *App {
 		return event
 	})
 	a.event = event
+	// Запасной возврат — в календарь: showEvent всегда перекрывает его
+	// колбэком открывшего экрана (UI-3).
+	a.eventBack = func() {
+		a.pages.SwitchToPage(pageCalendar)
+		a.tapp.SetFocus(a.calendar.agenda)
+	}
 	a.pages.AddPage(pageEvent, event, true, false)
 
 	// Верхний бар (V-11): одна строка — «mailcat · <папка>» на всю ширину.
@@ -534,10 +549,11 @@ func (a *App) layoutDetails(w int) {
 	}
 }
 
-// showEventDetails выводит детали встречи: шапка в типографике письма (V-36),
+// eventRender собирает экран встречи: шапка в типографике письма (V-36),
 // описание — тем же конвейером (реестр ссылок + formatBody/Sanitize+Escape),
-// пустое — заглушкой. Ссылки «Места» и тела попадают в модал g.
-func (a *App) showEventDetails(ev mail.Event, body mail.EventBody) {
+// пустое — заглушкой. Ссылки «Места» и тела отдаются вызывающему (UI-3: `g`
+// в почтовой панели берёт их, не открывая экран).
+func eventRender(ev mail.Event, body mail.EventBody) (string, []mail.LinkInfo) {
 	reg := mail.NewLinkRegistry()
 	header := FormatEventHeader(ev, reg)
 	var text string
@@ -551,9 +567,15 @@ func (a *App) showEventDetails(ev mail.Event, body mail.EventBody) {
 	} else {
 		text = formatted
 	}
-	a.currentLinks = reg.List()
+	return header + text, reg.List()
+}
+
+// showEventDetails выводит детали встречи, ссылки — в модал g.
+func (a *App) showEventDetails(ev mail.Event, body mail.EventBody) {
+	text, links := eventRender(ev, body)
+	a.currentLinks = links
 	a.currentAttachments = nil
-	a.event.SetText(header + text)
+	a.event.SetText(text)
 	a.event.ScrollToBeginning()
 	a.pages.SwitchToPage(pageEvent)
 	a.tapp.SetFocus(a.event)
@@ -725,6 +747,10 @@ func (a *App) pageHintSegs() []hintSeg {
 	case pageDetails:
 		return hintDetails
 	case pageEvent:
+		// UI-3: открытая из почты встреча возвращает во встречи.
+		if a.eventFromMail {
+			return hintEventMail
+		}
 		return hintEvent
 	case pageLinks:
 		return hintLinks

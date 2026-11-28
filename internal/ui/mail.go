@@ -434,11 +434,14 @@ func newMailScreen(a *App) *mailScreen {
 	})
 	// UI-2: фокус панели встреч. ↑ на первой и Esc — назад к списку, ← к
 	// папкам, → к просмотру; u здесь не работает (подсказка перечисляет
-	// только ↑↓/Esc/1/2/q).
+	// только ↑↓/Enter/Esc/g/1/2/q).
 	s.meetings.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		switch event.Key() {
 		case tcell.KeyTab, tcell.KeyBacktab:
 			s.cycleFocus()
+			return nil
+		case tcell.KeyEnter:
+			s.openMeeting()
 			return nil
 		case tcell.KeyUp:
 			if s.meetingsSel <= 0 {
@@ -463,10 +466,44 @@ func newMailScreen(a *App) *mailScreen {
 			s.app.tapp.SetFocus(s.preview)
 			s.app.showHint()
 			return nil
+		case tcell.KeyRune:
+			switch event.Rune() {
+			case 'g', 'G':
+				s.openMeetingLinks()
+				return nil
+			}
 		}
 		return event
 	})
 	return s
+}
+
+// openMeeting — Enter на встрече панели «Сегодня» (UI-3): тот же экран
+// «Встреча», что в календаре; Esc возвращает в почту на эту панель.
+func (s *mailScreen) openMeeting() {
+	idx := s.meetings.Selected()
+	if idx < 0 || idx >= len(s.meetingsData) {
+		return
+	}
+	s.app.eventFromMail = true
+	s.app.calendar.showEvent(s.meetingsData[idx], s.backToMeetings)
+}
+
+// openMeetingLinks — `g` на встрече панели «Сегодня»: ссылки описания
+// (сначала догружается, если нужно).
+func (s *mailScreen) openMeetingLinks() {
+	idx := s.meetings.Selected()
+	if idx < 0 || idx >= len(s.meetingsData) {
+		return
+	}
+	s.app.calendar.openEventLinks(s.meetingsData[idx], s.backToMeetings)
+}
+
+// backToMeetings — возврат из описания встречи и модала ссылок в почтовое
+// окно с фокусом на панели встреч (UI-3).
+func (s *mailScreen) backToMeetings() {
+	s.app.pages.SwitchToPage(pageMail)
+	s.app.tapp.SetFocus(s.meetings)
 }
 
 // focusMeetings переводит фокус на панель встреч: без выбранной встречи

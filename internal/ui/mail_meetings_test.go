@@ -78,8 +78,8 @@ func TestMeetingsFoldedRendering(t *testing.T) {
 	}
 }
 
-// TestMeetingsHint (UI-2): набор панели встреч — только ↑↓/Esc/1/2/q и
-// укладывается в 100 колонок без обрезанного края.
+// TestMeetingsHint (UI-2, UI-3): набор панели встреч — ↑↓/Enter/Esc/g/1/2/q
+// и укладывается в 100 колонок без обрезанного края.
 func TestMeetingsHint(t *testing.T) {
 	a := newTestApp(t)
 	a.tapp.SetFocus(a.mail.meetings)
@@ -88,11 +88,65 @@ func TestMeetingsHint(t *testing.T) {
 	}
 	for _, w := range []int{100, 132} {
 		text := formatHintFit(hintMeetings, w)
-		for _, key := range []string{"↑↓", "Esc", "1/2", "q"} {
+		for _, key := range []string{"↑↓", "Enter", "Esc", "g", "1/2", "q"} {
 			if !strings.Contains(text, key) {
 				t.Errorf("подсказка на %d колонках без «%s»: %q", w, key, text)
 			}
 		}
+	}
+}
+
+// TestMeetingDetailsFromMail (UI-3): Enter на встрече открывает экран
+// «Встреча» с подсказкой «Esc к встречам»; возврат — в почту на панель
+// встреч, повторное открытие берёт кэш и в сеть не идёт (клиент nil).
+func TestMeetingDetailsFromMail(t *testing.T) {
+	a := newTestApp(t)
+	ev := testMeetings()[0]
+	a.mail.meetingsData = []mail.Event{ev}
+	a.mail.renderMeetings()
+	a.tapp.SetFocus(a.mail.meetings)
+	a.calendar.eventBodies = map[string]mail.EventBody{ev.ItemID: {BodyText: "Повестка"}}
+
+	a.mail.openMeeting()
+	if name, _ := a.pages.GetFrontPage(); name != pageEvent {
+		t.Fatalf("Enter открыл %q, хочу %q", name, pageEvent)
+	}
+	if got := formatHint(a.pageHintSegs()); got != formatHint(hintEventMail) {
+		t.Errorf("подсказка экрана встречи из почты: %q", got)
+	}
+	a.eventBack()
+	if name, _ := a.pages.GetFrontPage(); name != pageMail {
+		t.Fatalf("Esc вернул на %q, хочу %q", name, pageMail)
+	}
+	if a.tapp.GetFocus() != a.mail.meetings {
+		t.Error("Esc вернул фокус не на панель встреч")
+	}
+	a.mail.openMeeting() // повторно — из кэша, без клиента
+	if name, _ := a.pages.GetFrontPage(); name != pageEvent {
+		t.Fatalf("повторный Enter открыл %q", name)
+	}
+	if len(a.calendar.eventLoading) != 0 {
+		t.Errorf("кэш-путь оставил загрузку: %v", a.calendar.eventLoading)
+	}
+}
+
+// TestMeetingLinksFromMail (UI-3): g без ссылок — сообщение «Ссылок нет»;
+// со ссылками — модал реестра поверх почты.
+func TestMeetingLinksFromMail(t *testing.T) {
+	a := newTestApp(t)
+	ev := testMeetings()[0]
+	a.mail.meetingsData = []mail.Event{ev}
+	a.mail.renderMeetings()
+	a.calendar.eventBodies = map[string]mail.EventBody{ev.ItemID: {BodyText: "Без ссылок"}}
+
+	a.mail.openMeetingLinks()
+	if got := a.status.GetText(false); !strings.Contains(got, "Ссылок нет") {
+		t.Errorf("нет сообщения «Ссылок нет»: %q", got)
+	}
+	a.calendar.eventBodies[ev.ItemID] = mail.EventBody{BodyText: "Сайт https://example.com"}
+	a.mail.openMeetingLinks()
+	if name, _ := a.pages.GetFrontPage(); name != pageLinks {
+		t.Fatalf("g открыл %q, хочу %q", name, pageLinks)
 	}
 }
 
