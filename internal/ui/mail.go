@@ -88,7 +88,7 @@ type mailScreen struct {
 	// отрисовке (V-26): от неё зависит длина строки со счётчиком. 0 — ещё
 	// не рисовали, строки идут по прежней колонке folderNameCol.
 	foldersW int
-	// conn — футер сайдбара (V-12, по референсу): две строки — «● Connected»
+	// conn — футер сайдбара (V-12, по референсу): две строки — «● Подключено»
 	// и username под ним. Текст собирает connText, ставит setConn или DrawFunc
 	// (ширина панели известна только при отрисовке — обрезка «…» по ней).
 	conn *tview.TextView
@@ -209,7 +209,7 @@ func newMailScreen(a *App) *mailScreen {
 	// Не делать: возвращать заголовки в рамку (Box.SetTitle) — у неактивной
 	// панели рамки нет, и заголовок был бы не виден.
 	s.messagesHeader = newPanelHeader("Письма")
-	// WHY (V-12): футер сайдбара — две строки: «● Connected» и username под
+	// WHY (V-12): футер сайдбара — две строки: «● Подключено» и username под
 	// ним; длинный username обрезается «…» по ширине панели. Обрезка — в
 	// DrawFunc, а не при setConn: ширина панели меняется при resize, а
 	// SetWrap(false) перенос не сделает — вторая строка просто не влезла бы.
@@ -902,12 +902,16 @@ func (s *mailScreen) toggleTech() {
 }
 
 // setConn — футер сайдбара (V-12): точка зелёная, если последняя EWS-операция
-// прошла, красная при ошибке. Текст на красной — «Нет связи»: «Connected» с
+// прошла, красная при ошибке. Текст на красной — «Нет связи»: «Подключено» с
 // красной точкой врал бы.
 func (s *mailScreen) setConn(ok bool) {
-	s.connColor, s.connLabel = colorConnected, "Connected"
+	s.connColor, s.connLabel = colorConnected, "Подключено"
 	if !ok {
 		s.connColor, s.connLabel = colorError, "Нет связи"
+	} else {
+		// WHY (UI-1): связь вернуло действие пользователя — фоновая проба
+		// больше не нужна и гаснет без сообщения; сообщение остаётся за пробой.
+		s.app.stopProbe()
 	}
 	s.conn.SetText(s.connText(s.connWidth()))
 }
@@ -943,7 +947,7 @@ func (s *mailScreen) connWidth() int {
 // Обрезаем ДО tview.Escape: усечение escaped-строки разрезало бы тег.
 func (s *mailScreen) connText(w int) string {
 	// V-17: выравнивание как у папок — точка в колонке левого поля (1 клетка,
-	// как рамка списка), «Connected» и адрес — в колонке имён (рамка 1 + отступ
+	// как рамка списка), «Подключено» и адрес — в колонке имён (рамка 1 + отступ
 	// FormatFolder 2), иначе футер выбивался из общей колонки.
 	const padText = 3
 	user := security.Sanitize(s.app.cfg.Username)

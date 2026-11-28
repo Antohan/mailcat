@@ -63,21 +63,21 @@ func TestTopBarCalendarMonth(t *testing.T) {
 	}
 }
 
-// TestConnFooter: футер сайдбара в две строки (V-12) — «● Connected» и
+// TestConnFooter: футер сайдбара в две строки (V-12) — «● Подключено» и
 // username под ним; длинный логин обрезан «…» по ширине панели.
 func TestConnFooter(t *testing.T) {
 	a := newTestApp(t)
 	a.cfg.Username = strings.Repeat("u", 40)
 	a.mail.setConn(true)
 	lines := strings.Split(a.mail.connText(12), "\n")
-	if len(lines) != 2 || !strings.Contains(lines[0], "●") || !strings.Contains(lines[0], "Connected") {
+	if len(lines) != 2 || !strings.Contains(lines[0], "●") || !strings.Contains(lines[0], "Подключено") {
 		t.Fatalf("состояние связи = %q", lines)
 	}
 	if !strings.HasSuffix(lines[1], "…[-]") || tview.TaggedStringWidth(lines[1]) != 12 {
 		t.Errorf("username не обрезан по ширине: %q", lines[1])
 	}
 	// V-17: точка — в колонке левого поля, текст — в колонке имён папок.
-	if !strings.HasPrefix(lines[0], " [") || !strings.Contains(lines[0], " Connected") ||
+	if !strings.HasPrefix(lines[0], " [") || !strings.Contains(lines[0], " Подключено") ||
 		!strings.HasPrefix(lines[1], "   ") {
 		t.Errorf("футер вне колонки папок: %q", lines)
 	}

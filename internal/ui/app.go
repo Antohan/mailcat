@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -126,6 +127,15 @@ type App struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	// UI-1: проба связи после ошибки. probeConn подменяется в тестах;
+	// probeBase — пауза до первой попытки (дальше notify.NextBackoff).
+	// probeOn/probeGen — одна проба: ошибка во время пробы вторую не
+	// запускает, успешное действие пользователя гасит её по поколению.
+	probeConn func(context.Context) error
+	probeBase time.Duration
+	probeOn   atomic.Bool
+	probeGen  atomic.Int64
+
 	// Поколение строки сообщений (UI-7): showError запускает таймер
 	// автоочистки; каждое новое сообщение меняет поколение, и устаревший
 	// таймер не затирает свежий статус.
@@ -171,6 +181,14 @@ func New(cfg *config.Config, client *ews.Client, log *slog.Logger) *App {
 		log:    log,
 		ctx:    ctx,
 		cancel: cancel,
+
+		probeBase: 5 * time.Second,
+	}
+	if client != nil {
+		a.probeConn = func(ctx context.Context) error {
+			_, err := client.FindDistinguishedMessages(ctx, "inbox", 1, 0)
+			return err
+		}
 	}
 	a.tapp = tview.NewApplication()
 	a.pages = tview.NewPages()
@@ -740,6 +758,7 @@ func (a *App) showError(err error) {
 	if a.mail != nil {
 		a.mail.setConn(false) // красная точка в сайдбаре (V-4)
 	}
+	a.startProbe() // UI-1: после любой ошибки проверяем связь сами
 	gen := a.statusGen
 	a.status.SetTextColor(colorError)
 	a.status.SetText("Ошибка: " + msg + "  ·  u — повторить")
@@ -760,6 +779,59 @@ func (a *App) clearError(gen int) {
 		return
 	}
 	a.setStatus("")
+}
+
+// startProbe запускает единственную фоновую пробу связи (UI-1): запрос чтения
+// с паузой 5 с · 2ⁿ (максимум 5 минут). Неудачи пробы не пишут в статус —
+// одна ошибка, а не серия.
+// WHY: ошибка во время пробы вторую не запускает, иначе серия неудач
+// поднимает серию запросов; поколение гасит пробу, когда связь вернуло
+// действие пользователя, а a.ctx — при выходе.
+// Не делать: повторять пробой неудавшееся действие — она только читает.
+func (a *App) startProbe() {
+	if a.probeConn == nil || !a.probeOn.CompareAndSwap(false, true) {
+		return
+	}
+	gen := a.probeGen.Add(1)
+	go a.probeLoop(gen)
+}
+
+// probeLoop — попытки пробы с backoff; успех — зелёный индикатор и одно
+// сообщение. Выход — по отмене a.ctx или по смене поколения (проба не нужна).
+func (a *App) probeLoop(gen int64) {
+	fails := 0
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-time.After(notify.NextBackoff(a.probeBase, fails)):
+		}
+		if a.probeGen.Load() != gen || !a.probeOn.Load() {
+			return
+		}
+		if err := a.probeConn(a.ctx); err != nil {
+			fails++
+			continue
+		}
+		a.tapp.QueueUpdateDraw(func() {
+			if a.probeGen.Load() != gen || !a.probeOn.Load() {
+				return // связь вернуло действие пользователя — без сообщения
+			}
+			a.probeOn.Store(false)
+			a.probeGen.Add(1)
+			a.mail.setConn(true)
+			a.setStatus("Связь восстановлена — u — обновить")
+		})
+		return
+	}
+}
+
+// stopProbe гасит пробу без сообщения (UI-1): связь вернуло действие
+// пользователя. Поколение не совпадёт с ожидающим probeLoop.
+func (a *App) stopProbe() {
+	if a.probeOn.Swap(false) {
+		a.probeGen.Add(1)
+	}
 }
 
 // paintFocusFrames красит рамку панели с фокусом акцентным цветом, у
