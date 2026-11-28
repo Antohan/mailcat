@@ -24,8 +24,9 @@ Hard rules:
 1. The only source of truth for the protocol is `docs/EWS-REFERENCE.md`. The
    `ews-reference` skill holds compact templates. NEVER invent elements,
    attributes or FieldURIs — if it is not in the reference, ask the user.
-2. Read-only operations only: FindFolder, FindItem (+CalendarView), GetItem,
-   GetAttachment (AGENTS.md, rule 1).
+2. Operations: FindFolder, FindItem (+CalendarView), GetItem, GetAttachment,
+   UpdateItem (read flag only, via SetItemField), DeleteItem (MoveToDeletedItems
+   only) — never any other write operation (AGENTS.md, rule 1).
 3. Build envelopes from typed structs with explicit namespaces:
 
 ```go

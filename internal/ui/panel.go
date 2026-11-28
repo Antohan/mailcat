@@ -59,8 +59,8 @@ func (h *panelHeader) setActive(active bool) {
 // Draw рисует заголовок и добивает строку hairline-разделителем.
 func (h *panelHeader) Draw(screen tcell.Screen) {
 	h.DrawForSubclass(screen, h)
-	x, y, w, _ := h.GetRect()
-	if w <= 0 {
+	x, y, w, height := h.GetRect()
+	if w <= 0 || height <= 0 {
 		return
 	}
 	color := colorTextSecondary

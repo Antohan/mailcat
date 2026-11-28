@@ -249,12 +249,14 @@ func TestDoDeadlineExceeded(t *testing.T) {
 // TestEWSErrorUserHint: подсказки по кодам EWS (EWS-REFERENCE.md §9).
 func TestEWSErrorUserHint(t *testing.T) {
 	cases := map[string]string{
-		"ErrorAccessDenied":        "ИТ-отдел",
-		"ErrorItemNotFound":        "удалено",
-		"ErrorFolderNotFound":      "папка не найдена",
-		"ErrorConnectionFailed":    "VPN",
-		"ErrorInternalServerError": "сервера",
-		"NoError":                  "",
+		"ErrorAccessDenied":                        "ИТ-отдел",
+		"ErrorItemNotFound":                        "удалено",
+		"ErrorFolderNotFound":                      "папка не найдена",
+		"ErrorConnectionFailed":                    "VPN",
+		"ErrorInternalServerError":                 "сервера",
+		"ErrorChangeKeyRequiredForWriteOperations": "письмо изменилось",
+		"ErrorInvalidChangeKey":                    "письмо изменилось",
+		"NoError":                                  "",
 	}
 	for code, want := range cases {
 		e := &ResponseError{Code: code, Message: "текст"}

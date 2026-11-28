@@ -357,16 +357,49 @@ func (s *calendarScreen) restyleAgenda(sel int) {
 	s.agenda.SetItems(items, sel)
 }
 
-// openEventDetails показывает детали выбранной встречи: описание догружается
-// GetItem (V-36) один раз на ItemId — повторный Enter берёт кэш; пока идёт
-// запрос, второй Enter ничего не запускает.
+// openEventDetails показывает детали выбранной встречи календаря; возврат
+// с экрана (Esc) — к повестке.
 func (s *calendarScreen) openEventDetails(idx int) {
 	if idx < 0 || idx >= len(s.dayEvents) {
 		return
 	}
-	ev := s.dayEvents[idx]
-	if body, ok := s.eventBodies[ev.ItemID]; ok {
+	s.showEvent(s.dayEvents[idx], func() {
+		s.app.pages.SwitchToPage(pageCalendar)
+		s.app.tapp.SetFocus(s.agenda)
+	})
+}
+
+// showEvent — вход на экран встречи из календаря (UI-5: встреча из почтовой
+// панели «Сегодня» открывается в панели просмотра, не этой страницей):
+// описание догружается GetItem один раз на ItemId (V-36), повторный Enter
+// берёт кэш; back — возврат открывшего экрана (инвариант плана: колбэк,
+// не SwitchToPage в Esc).
+func (s *calendarScreen) showEvent(ev mail.Event, back func()) {
+	s.withEventBody(ev, func(body mail.EventBody) {
+		s.app.eventBack = back
 		s.app.showEventDetails(ev, body)
+	})
+}
+
+// openEventLinks — `g` на встрече почтовой панели: реестр ссылок описания
+// (описание сначала догружается тем же кэшем); ссылок нет — сообщение,
+// модал не открывается.
+func (s *calendarScreen) openEventLinks(ev mail.Event, back func()) {
+	s.withEventBody(ev, func(body mail.EventBody) {
+		_, links := eventRender(ev, body)
+		if len(links) == 0 {
+			s.app.setStatus("Ссылок нет")
+			return
+		}
+		s.app.showLinks(links, back)
+	})
+}
+
+// withEventBody отдаёт описание встречи из кэша или грузит его; пока идёт
+// запрос, повторное открытие ничего не запускает.
+func (s *calendarScreen) withEventBody(ev mail.Event, done func(mail.EventBody)) {
+	if body, ok := s.eventBodies[ev.ItemID]; ok {
+		done(body)
 		return
 	}
 	if s.eventLoading[ev.ItemID] {
@@ -391,12 +424,13 @@ func (s *calendarScreen) openEventDetails(idx int) {
 			}
 			body := mail.FullEventBody(raw)
 			s.eventBodies[ev.ItemID] = body
-			s.app.showEventDetails(ev, body)
+			done(body)
 		})
 	}()
 }
 
 // calendarFooter — одна строка под сеткой месяца (V-53): «Ближайшее: …».
+// Ту же строку используют почтовая панель «Сегодня» свёрнутой (V-56).
 // Сегменты приходят уже с Sanitize и рисуются через tcell (tview.Escape не
 // нужен — теги не разбираются), как в повестке.
 type calendarFooter struct {
@@ -417,7 +451,12 @@ func (f *calendarFooter) SetSegments(segs []agendaSeg) { f.segs = segs }
 // по ширине колонки: строка всегда одна.
 func (f *calendarFooter) Draw(screen tcell.Screen) {
 	f.DrawForSubclass(screen, f)
-	x, y, w, _ := f.GetInnerRect()
+	x, y, w, h := f.GetInnerRect()
+	if h <= 0 {
+		// UI-2: свёрнутая панель «Сегодня» держит строку с нулевой высотой —
+		// без гарда она печаталась бы поверх соседней строки.
+		return
+	}
 	cx := x + 1
 	for _, seg := range f.segs {
 		for _, r := range seg.text {

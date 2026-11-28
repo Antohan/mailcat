@@ -1,8 +1,8 @@
 package security
 
 // Тесты-сторожа механических правил проекта (AGENTS.md, SECURITY.md).
-// Они не проверяют поведение кода, а не дают нарушить read-only, TLS,
-// зависимости и границы пакетов незаметно: `go test ./...` падает с
+// Они не проверяют поведение кода, а не дают нарушить whitelist операций EWS,
+// TLS, зависимости и границы пакетов незаметно: `go test ./...` падает с
 // русским сообщением, объясняющим, какое правило нарушено.
 
 import (
@@ -20,12 +20,20 @@ import (
 )
 
 // forbiddenEWSOps — операции, которых не должно быть даже в исходниках:
-// mailcat только читает (AGENTS.md, правило 1).
+// mailcat читает и делает ровно две записи (AGENTS.md, правило 1).
 var forbiddenEWSOps = []string{
-	"CreateItem", "UpdateItem", "DeleteItem", "SendItem", "MoveItem", "CopyItem",
-	"MarkAsRead", "CreateFolder", "UpdateFolder", "DeleteFolder", "MoveFolder",
-	"CopyFolder", "CreateAttachment", "DeleteAttachment", "SetItemField",
+	"CreateItem", "SendItem", "MoveItem", "CopyItem", "MarkAsRead",
+	"CreateFolder", "UpdateFolder", "DeleteFolder", "MoveFolder", "CopyFolder",
+	"CreateAttachment", "DeleteAttachment",
 }
+
+// allowedWriteEWSOps — единственные операции записи из правила 1:
+// UpdateItem с SetItemField (признак прочитанности) и DeleteItem.
+var allowedWriteEWSOps = []string{"UpdateItem", "DeleteItem", "SetItemField"}
+
+// forbiddenDeleteTypes — значения DeleteType, кроме MoveToDeletedItems
+// (AGENTS.md, правило 1).
+var forbiddenDeleteTypes = []string{"HardDelete", "SoftDelete"}
 
 // allowedModules — одобренные прямые зависимости (AGENTS.md, таблица).
 var allowedModules = []string{
@@ -72,7 +80,7 @@ func TestReadOnlyEWSOperations(t *testing.T) {
 					continue
 				}
 				seen[key] = true
-				t.Errorf("%s: запрещённая EWS-операция %q — клиент только читает (AGENTS.md, правило 1)", rel, op)
+				t.Errorf("%s: EWS-операция %q вне whitelist правила 1 (AGENTS.md)", rel, op)
 			}
 			return true
 		})
@@ -93,9 +101,66 @@ func TestReadOnlyEWSOperations(t *testing.T) {
 		}
 		for _, op := range forbiddenEWSOps {
 			if strings.Contains(string(data), op) {
-				t.Errorf("internal/ews/testdata/%s: запрещённая EWS-операция %q (AGENTS.md, правило 1)", e.Name(), op)
+				t.Errorf("internal/ews/testdata/%s: EWS-операция %q вне whitelist правила 1 (AGENTS.md)", e.Name(), op)
 			}
 		}
+		for _, dt := range forbiddenDeleteTypes {
+			if strings.Contains(string(data), dt) {
+				t.Errorf("internal/ews/testdata/%s: DeleteType %q — допустим только MoveToDeletedItems (AGENTS.md, правило 1)", e.Name(), dt)
+			}
+		}
+		if strings.Contains(string(data), "DeleteType=") && !strings.Contains(string(data), `DeleteType="MoveToDeletedItems"`) {
+			t.Errorf("internal/ews/testdata/%s: значение DeleteType — допустим только MoveToDeletedItems (AGENTS.md, правило 1)", e.Name())
+		}
+	}
+}
+
+// TestWriteEWSOperationsAreExplicit проверяет исключение из read-only:
+// из операций записи в коде допустимы только UpdateItem, DeleteItem и
+// SetItemField, причём только в internal/ews; DeleteType принимает только
+// MoveToDeletedItems.
+// shortcut: проверяется имя операции, не FieldURI — ограничение
+// message:IsRead закрепляет golden-тест W-3.
+func TestWriteEWSOperationsAreExplicit(t *testing.T) {
+	root := repoRoot(t)
+	allOps := append(slices.Clone(forbiddenEWSOps), allowedWriteEWSOps...)
+	for _, path := range sourceFiles(t, root, false) {
+		rel := relToRoot(root, path)
+		inEWS := strings.HasPrefix(rel, "internal/ews/")
+		f := parsedFile(t, path)
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			s, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			for _, op := range allOps {
+				if !strings.Contains(s, op) {
+					continue
+				}
+				switch {
+				case !slices.Contains(allowedWriteEWSOps, op):
+					t.Errorf("%s: операция записи %q вне whitelist правила 1 (AGENTS.md)", rel, op)
+				case !inEWS:
+					t.Errorf("%s: операция записи %q допустима только в internal/ews (AGENTS.md, правило 1)", rel, op)
+				}
+			}
+			if !inEWS {
+				return true
+			}
+			for _, dt := range forbiddenDeleteTypes {
+				if strings.Contains(s, dt) {
+					t.Errorf("%s: DeleteType %q — допустим только MoveToDeletedItems (AGENTS.md, правило 1)", rel, dt)
+				}
+			}
+			if strings.Contains(s, "DeleteType=") && !strings.Contains(s, `DeleteType="MoveToDeletedItems"`) {
+				t.Errorf("%s: значение DeleteType — допустим только MoveToDeletedItems (AGENTS.md, правило 1)", rel)
+			}
+			return true
+		})
 	}
 }
 

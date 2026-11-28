@@ -77,24 +77,45 @@ func (a *App) showAttachments(attachments []mail.Attachment, back func()) {
 	a.showHint()
 }
 
+// confirm — общий модал подтверждения (опасное вложение, удаление письма):
+// кнопки и действие решает onDone (индекс, -1 — Esc). Первой кнопкой
+// ставится та, что безопасна по Enter.
+func (a *App) confirm(text string, buttons []string, onDone func(buttonIndex int)) {
+	a.pages.RemovePage(pageConfirm)
+	modal := tview.NewModal().
+		SetText(text).
+		AddButtons(buttons).
+		SetDoneFunc(func(buttonIndex int, _ string) {
+			a.pages.RemovePage(pageConfirm)
+			onDone(buttonIndex)
+		})
+	// WHY (UI-4): tview.NewModal/NewForm по умолчанию красят окно, форму и
+	// кнопку с фокусом в Styles.ContrastBackgroundColor и Styles.PrimaryTextColor
+	// — окно становится сплошной акцентной заливкой. Окно — карточка на
+	// поверхности панелей, акцент только у кнопки с фокусом.
+	// Не делать: менять глобальный ContrastBackgroundColor — он держит пару
+	// «текст выделения» в theme_test.go.
+	modal.SetBackgroundColor(colorPanelBg).
+		SetTextColor(colorTextPrimary).
+		SetButtonStyle(tcell.StyleDefault.Background(colorButtonBg).Foreground(colorTextPrimary)).
+		SetButtonActivatedStyle(tcell.StyleDefault.Background(colorAccent).Foreground(colorOnAccent))
+	modal.Box.SetBackgroundColor(colorPanelBg)
+	modal.SetBorderColor(colorTextSecondary)
+	a.pages.AddPage(pageConfirm, modal, true, true)
+	a.showHint()
+}
+
 // confirmDangerous просит явного подтверждения для опасного расширения
 // (PLAN.md этап 3: предупреждение перед открытием).
 func (a *App) confirmDangerous(name string, onYes func()) {
-	a.pages.RemovePage(pageConfirm)
-	modal := tview.NewModal().
-		SetText(dangerousConfirmText(name)).
-		AddButtons([]string{"Открыть (риск)", "Отмена"}).
-		SetDoneFunc(func(buttonIndex int, _ string) {
-			a.pages.RemovePage(pageConfirm)
-			if buttonIndex == 0 {
-				onYes()
-			} else {
-				a.pages.SwitchToPage(pageAttachments)
-				a.showHint()
-			}
-		})
-	a.pages.AddPage(pageConfirm, modal, true, true)
-	a.showHint()
+	a.confirm(dangerousConfirmText(name), []string{"Открыть (риск)", "Отмена"}, func(buttonIndex int) {
+		if buttonIndex == 0 {
+			onYes()
+			return
+		}
+		a.pages.SwitchToPage(pageAttachments)
+		a.showHint()
+	})
 }
 
 // writeAttachment пишет данные во вложение и закрывает файл. При ошибке

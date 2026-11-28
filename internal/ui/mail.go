@@ -5,6 +5,7 @@ package ui
 // QueueUpdateDraw), поэтому мьютекс не нужен (ARCHITECTURE.md §3).
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -27,6 +28,13 @@ const (
 	pctPreview  = 38
 )
 
+// meetingsPanelH — высота панели «Сегодня»: заголовок 1 + рамка 2 + четыре
+// строки встреч (V-54/V-55). Пятая и следующие доступны прокруткой.
+const meetingsPanelH = 7
+
+// meetingsFoldH — порог сворачивания панели (V-56): терминал ниже 22 строк.
+const meetingsFoldH = 22
+
 // Маркеры сворачиваемой секции техпапок (UI-1). Не проходят FormatFolder —
 // статический текст, не из EWS.
 const (
@@ -41,6 +49,20 @@ type mailScreen struct {
 	folders  *tview.List
 	messages *tview.Table
 	preview  *tview.TextView
+
+	// Панель «Сегодня» (UI-2) под списком писем: встречи дня. Свёрнутая
+	// строка (терминал ниже 22 строк) занимает одну строку и фокус не берёт.
+	meetings        *agendaList
+	meetingsHeader  *panelHeader
+	meetingsLine    *calendarFooter
+	meetingsCol     *tview.Flex // заголовок + повестка (фикс. высота)
+	messagesCol     *tview.Flex // список + панель/строка встреч
+	meetingsData    []mail.Event
+	meetingsDay     time.Time // день данных; смена даты на экране — новый запрос
+	meetingsSel     int
+	meetGen         int  // поколение запроса встреч (поздний ответ отбрасывается)
+	meetingsFolded  bool // терминал ниже 22 строк — панель свёрнута (V-56)
+	meetingsLayoutH int  // высота, под которую уже разложены панели
 
 	// Заголовок списка писем (RD-2, V-2): цвет/капс переключает
 	// paintFocusFrames. У панелей ПАПКИ и ПРОСМОТР заголовка нет (V-16).
@@ -87,7 +109,7 @@ type mailScreen struct {
 	// отрисовке (V-26): от неё зависит длина строки со счётчиком. 0 — ещё
 	// не рисовали, строки идут по прежней колонке folderNameCol.
 	foldersW int
-	// conn — футер сайдбара (V-12, по референсу): две строки — «● Connected»
+	// conn — футер сайдбара (V-12, по референсу): две строки — «● Подключено»
 	// и username под ним. Текст собирает connText, ставит setConn или DrawFunc
 	// (ширина панели известна только при отрисовке — обрезка «…» по ней).
 	conn *tview.TextView
@@ -104,6 +126,17 @@ type mailScreen struct {
 	// шапка подробная (Тема/От/Кому/Дата) собирается один раз в showReading,
 	// от ширины она не зависит. reading=false — в панели черновик строки.
 	reading bool
+	// readingItem — письмо, открытое в панели чтения: m из панели читает его
+	// ItemID/ChangeKey, а не строку под курсором (он может быть в другой панели).
+	readingItem mail.MessageSummary
+	// readingEvent — в панели просмотра встреча из «Сегодня» (UI-5): Esc
+	// возвращает на панель встреч, клавиши письма v/m/d не работают.
+	readingEvent bool
+	// marking — запрос UpdateItem в полёте: повторное нажатие m игнорируется.
+	marking bool
+	// deleting — запрос DeleteItem в полёте: повторное нажатие d (в том числе
+	// второй Enter по «Удалить») запись не повторяет.
+	deleting bool
 
 	// V-17: полосы прокрутки списка и просмотра (tview своей полосы не имеет):
 	// offset/total знают Table и TextView, геометрию — их свежий rect.
@@ -200,7 +233,7 @@ func newMailScreen(a *App) *mailScreen {
 	// Не делать: возвращать заголовки в рамку (Box.SetTitle) — у неактивной
 	// панели рамки нет, и заголовок был бы не виден.
 	s.messagesHeader = newPanelHeader("Письма")
-	// WHY (V-12): футер сайдбара — две строки: «● Connected» и username под
+	// WHY (V-12): футер сайдбара — две строки: «● Подключено» и username под
 	// ним; длинный username обрезается «…» по ширине панели. Обрезка — в
 	// DrawFunc, а не при setConn: ширина панели меняется при resize, а
 	// SetWrap(false) перенос не сделает — вторая строка просто не влезла бы.
@@ -220,16 +253,31 @@ func newMailScreen(a *App) *mailScreen {
 	d1, d2 := newDivider(), newDivider()
 	// Полоса — отдельная колонка справа от панели (1 клетка), чтобы она не
 	// наезжала на текст и рамку; заголовок ПИСЬМА тоже ужимается на клетку.
-	messagesCol := tview.NewFlex().SetDirection(tview.FlexColumn).
+	listCol := tview.NewFlex().SetDirection(tview.FlexColumn).
 		AddItem(panelColumn(s.messagesHeader, s.messages), 0, 1, true).
 		AddItem(s.msgBar, 1, 0, false)
+
+	// V-54/V-55: панель «Сегодня» — прямо под списком писем, в его колонке.
+	// Компактная раскладка — строка на встречу: на четыре видимые строки
+	// должно помещаться четыре встречи, а не два блока повестки.
+	s.meetings = newAgendaList()
+	s.meetings.SetCompact(true)
+	s.meetings.SetBorder(true)
+	s.meetingsHeader = newPanelHeader("Сегодня")
+	s.meetingsCol = panelColumn(s.meetingsHeader, s.meetings)
+	// V-56: на терминале ниже 22 строк — одна строка без рамки и фокуса.
+	s.meetingsLine = newCalendarFooter()
+	s.messagesCol = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(listCol, 0, 1, true).
+		AddItem(s.meetingsCol, meetingsPanelH, 0, false).
+		AddItem(s.meetingsLine, 0, 0, false)
 	previewCol := tview.NewFlex().SetDirection(tview.FlexColumn).
 		AddItem(s.preview, 0, 1, true).
 		AddItem(s.previewBar, 1, 0, false)
 	s.root = tview.NewFlex().
 		AddItem(foldersCol, 0, pctFolders, false).
 		AddItem(d1, 1, 0, false).
-		AddItem(messagesCol, 0, pctMessages, true).
+		AddItem(s.messagesCol, 0, pctMessages, true).
 		AddItem(d2, 1, 0, false).
 		AddItem(previewCol, 0, pctPreview, false)
 
@@ -261,6 +309,13 @@ func newMailScreen(a *App) *mailScreen {
 	})
 	s.messages.SetSelectedFunc(func(row, _ int) {
 		s.readMessage(row)
+	})
+	// Смена встречи ↑↓/кликом: сегменты пересобираются (выбранная — onAccent),
+	// как restyleAgenda у повестки календаря.
+	s.meetings.SetSelectFunc(func(idx int) {
+		s.meetingsSel = idx
+		s.renderMeetingsItems()
+		s.app.showHint()
 	})
 
 	// Tab/BackTab — циклический фокус панелей; ←/→ — соседняя панель (PLAN
@@ -303,8 +358,7 @@ func newMailScreen(a *App) *mailScreen {
 			s.app.showHint()
 			return nil
 		case tcell.KeyRight:
-			s.app.tapp.SetFocus(s.preview)
-			s.app.showHint()
+			s.focusAfterMessages()
 			return nil
 		case tcell.KeyRune:
 			if event.Rune() == 'g' || event.Rune() == 'G' {
@@ -312,15 +366,46 @@ func newMailScreen(a *App) *mailScreen {
 				s.openLinks(row)
 				return nil
 			}
+			if event.Rune() == 'm' || event.Rune() == 'M' {
+				row, _ := s.messages.GetSelection()
+				if idx := s.itemIndex(row); idx >= 0 {
+					s.markRead(s.items[idx])
+				}
+				return nil
+			}
+			if event.Rune() == 'd' || event.Rune() == 'D' {
+				row, _ := s.messages.GetSelection()
+				if idx := s.itemIndex(row); idx >= 0 {
+					s.confirmDelete(s.items[idx], func() {
+						s.app.tapp.SetFocus(s.messages)
+						s.app.showHint()
+					})
+				}
+				return nil
+			}
 		}
 		return tabHook(event)
 	})
 	s.preview.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		switch event.Key() {
-		case tcell.KeyEsc, tcell.KeyLeft:
+		case tcell.KeyEsc:
 			// V-15: Esc из панели чтения — назад к списку (стрелки листают
-			// тело, поэтому выход на←/Esc, а не на стрелку).
-			s.app.tapp.SetFocus(s.messages)
+			// тело, поэтому выход на←/Esc, а не на стрелку). UI-5: открытая
+			// встреча возвращает на панель встреч (свёрнута — в список).
+			if s.readingEvent && !s.meetingsFolded {
+				s.focusMeetings()
+			} else {
+				s.app.tapp.SetFocus(s.messages)
+			}
+			s.app.showHint()
+			return nil
+		case tcell.KeyLeft:
+			// UI-2: ← из просмотра — на панель встреч (свёрнута — в список).
+			if s.meetingsFolded {
+				s.app.tapp.SetFocus(s.messages)
+			} else {
+				s.focusMeetings()
+			}
 			s.app.showHint()
 			return nil
 		case tcell.KeyRight:
@@ -335,21 +420,142 @@ func newMailScreen(a *App) *mailScreen {
 			if r := event.Rune(); r == 'h' || r == 'l' {
 				return nil
 			}
+			if !s.reading && !s.readingEvent {
+				break
+			}
+			// UI-5: g работает и для встречи; v/m/d — только для письма.
+			if r := event.Rune(); r == 'g' || r == 'G' {
+				s.app.showLinks(s.app.currentLinks, s.backToReading)
+				return nil
+			}
 			if !s.reading {
 				break
 			}
 			switch event.Rune() {
-			case 'g', 'G':
-				s.app.showLinks(s.app.currentLinks, s.backToReading)
-				return nil
 			case 'v', 'V':
 				s.app.showAttachments(s.app.currentAttachments, s.backToReading)
+				return nil
+			case 'm', 'M':
+				s.markRead(s.readingItem)
+				return nil
+			case 'd', 'D':
+				s.confirmDelete(s.readingItem, s.backToReading)
 				return nil
 			}
 		}
 		return tabHook(event)
 	})
+	// UI-2: фокус панели встреч. ↑ на первой и Esc — назад к списку, ← к
+	// папкам, → к просмотру; u здесь не работает (подсказка перечисляет
+	// только ↑↓/Enter/Esc/g/1/2/q).
+	s.meetings.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		switch event.Key() {
+		case tcell.KeyTab, tcell.KeyBacktab:
+			s.cycleFocus()
+			return nil
+		case tcell.KeyEnter:
+			s.openMeeting()
+			return nil
+		case tcell.KeyUp:
+			if s.meetingsSel <= 0 {
+				s.app.tapp.SetFocus(s.messages)
+				s.app.showHint()
+				return nil
+			}
+			s.meetings.Move(-1)
+			return nil
+		case tcell.KeyDown:
+			s.meetings.Move(1)
+			return nil
+		case tcell.KeyEsc:
+			s.app.tapp.SetFocus(s.messages)
+			s.app.showHint()
+			return nil
+		case tcell.KeyLeft:
+			s.app.tapp.SetFocus(s.folders)
+			s.app.showHint()
+			return nil
+		case tcell.KeyRight:
+			s.app.tapp.SetFocus(s.preview)
+			s.app.showHint()
+			return nil
+		case tcell.KeyRune:
+			switch event.Rune() {
+			case 'g', 'G':
+				s.openMeetingLinks()
+				return nil
+			}
+		}
+		return event
+	})
 	return s
+}
+
+// openMeeting — Enter на встрече панели «Сегодня» (UI-5): описание
+// показывается в панели просмотра, без отдельного экрана.
+func (s *mailScreen) openMeeting() {
+	idx := s.meetings.Selected()
+	if idx < 0 || idx >= len(s.meetingsData) {
+		return
+	}
+	ev := s.meetingsData[idx]
+	s.app.calendar.withEventBody(ev, func(body mail.EventBody) {
+		s.showReadingEvent(ev, body)
+	})
+}
+
+// showReadingEvent — встреча в панели просмотра (UI-5): то же содержание,
+// что отдельный экран «Встреча» (eventRender), поэтому g/прокрутка работают
+// там же. reading=false: клавиши письма (v/m/d) на встрече не действуют.
+func (s *mailScreen) showReadingEvent(ev mail.Event, body mail.EventBody) {
+	text, links := eventRender(ev, body)
+	s.reading = false
+	s.readingEvent = true
+	s.app.currentLinks = links
+	s.app.currentAttachments = nil
+	s.preview.SetText(text)
+	s.previewLinesDirty = true
+	s.preview.ScrollToBeginning()
+	s.app.tapp.SetFocus(s.preview)
+	s.app.showHint()
+}
+
+// openMeetingLinks — `g` на встрече панели «Сегодня»: ссылки описания
+// (сначала догружается, если нужно).
+func (s *mailScreen) openMeetingLinks() {
+	idx := s.meetings.Selected()
+	if idx < 0 || idx >= len(s.meetingsData) {
+		return
+	}
+	s.app.calendar.openEventLinks(s.meetingsData[idx], s.backToMeetings)
+}
+
+// backToMeetings — возврат из описания встречи и модала ссылок в почтовое
+// окно с фокусом на панели встреч (UI-3).
+func (s *mailScreen) backToMeetings() {
+	s.app.pages.SwitchToPage(pageMail)
+	s.app.tapp.SetFocus(s.meetings)
+}
+
+// focusMeetings переводит фокус на панель встреч: без выбранной встречи
+// подсвечивается первая (Tab/→/клик без попадания в строку).
+func (s *mailScreen) focusMeetings() {
+	if s.meetingsSel < 0 && len(s.meetingsData) > 0 {
+		s.meetingsSel = 0
+		s.renderMeetingsItems()
+	}
+	s.app.tapp.SetFocus(s.meetings)
+}
+
+// focusAfterMessages — → из списка писем: на панель встреч, а на свёрнутой
+// панели (ниже 22 строк) — сразу в просмотр.
+func (s *mailScreen) focusAfterMessages() {
+	if s.meetingsFolded {
+		s.app.tapp.SetFocus(s.preview)
+	} else {
+		s.focusMeetings()
+	}
+	s.app.showHint()
 }
 
 // backToReading возвращает фокус в панель чтения после модала (V-15):
@@ -374,6 +580,8 @@ func (s *mailScreen) readMessage(row int) {
 func (s *mailScreen) showReading(m mail.Message) {
 	tail, links := messageView(m)
 	s.reading = true
+	s.readingEvent = false
+	s.readingItem = m.MessageSummary
 	s.preview.SetText(FormatMessageHeader(m) + "\n" + tail)
 	s.previewLinesDirty = true
 	s.app.currentLinks = links
@@ -408,6 +616,196 @@ func (s *mailScreen) loadMessage(idx int, done func(mail.Message)) {
 			done(full)
 		})
 	}()
+}
+
+// markRead — m: отметка письма прочитанным на сервере (UpdateItem §12).
+// Запрос — только по явному нажатию из обработчиков m; результат применяется
+// к строке по ItemID: список мог пересобраться по u, пока шёл запрос.
+func (s *mailScreen) markRead(m mail.MessageSummary) {
+	if s.marking || m.ItemID == "" {
+		return
+	}
+	if m.IsRead {
+		s.app.setStatus("Уже прочитано")
+		return
+	}
+	s.marking = true
+	itemID, changeKey := m.ItemID, m.ChangeKey
+	go func() {
+		newKey, err := s.app.client.MarkRead(s.app.ctx, itemID, changeKey)
+		if err != nil {
+			s.app.tapp.QueueUpdateDraw(func() {
+				s.marking = false
+				s.app.log.Warn("отметка прочитанным не удалась", "err", err.Error())
+				var respErr *ews.ResponseError
+				if errors.As(err, &respErr) && respErr.UserHint() != "" {
+					err = fmt.Errorf("%w — %s", err, respErr.UserHint())
+				}
+				s.app.showError(err)
+			})
+			return
+		}
+		s.app.tapp.QueueUpdateDraw(func() {
+			s.marking = false
+			s.setConn(true)
+			s.applyRead(itemID, newKey)
+			// Без темы и адресов: лог не должен хранить содержимое почты.
+			s.app.log.Info("письмо отмечено прочитанным", "item_id", itemID)
+			s.app.setStatus("Отмечено прочитанным")
+		})
+	}()
+}
+
+// applyRead — результат UpdateItem по ItemID (инвариант «строка ↔ элемент»):
+// письмо становится прочитанным, ChangeKey — из ответа (§12); счётчик папки
+// и заголовок списка уменьшаются на 1. Строки нет (список пересобрался) —
+// только ChangeKey открытого в панели письма.
+func (s *mailScreen) applyRead(itemID, newKey string) {
+	if s.readingItem.ItemID == itemID {
+		s.readingItem.ChangeKey = newKey
+		s.readingItem.IsRead = true
+	}
+	for i := range s.items {
+		if s.items[i].ItemID != itemID {
+			continue
+		}
+		s.items[i].IsRead = true
+		s.items[i].ChangeKey = newKey
+		if i < len(s.itemRows) {
+			if c := s.messages.GetCell(s.itemRows[i], 0); c != nil {
+				// Текст (точку) DrawFunc пересобирает из s.items; здесь — цвет
+				// и жирность строки, которые он не трогает.
+				c.SetTextColor(colorTextPrimary).SetAttributes(0)
+			}
+		}
+		s.decrementFolderUnread()
+		return
+	}
+}
+
+// decrementFolderUnread уменьшает счётчик непрочитанных открытой папки на 1
+// без пересборки списка (как тик watcher'а): курсор и прокрутка на месте.
+func (s *mailScreen) decrementFolderUnread() {
+	for _, list := range [][]mail.Folder{s.mainFolders, s.techFolders} {
+		for i := range list {
+			if !s.isActiveFolder(list[i]) {
+				continue
+			}
+			if list[i].UnreadCount > 0 {
+				list[i].UnreadCount--
+			}
+			s.refreshFolderRow(list[i])
+			s.updateListTitle()
+			return
+		}
+	}
+}
+
+// confirmDelete — d на письме: модал с отправителем и темой именно этого
+// письма. «Отмена» — первая кнопка (Enter по привычке отменяет), Esc даёт -1.
+// back возвращает фокус туда, откуда пришли.
+func (s *mailScreen) confirmDelete(m mail.MessageSummary, back func()) {
+	s.app.confirm(deleteConfirmText(m.From, m.Subject), []string{"Отмена", "Удалить"}, func(buttonIndex int) {
+		if buttonIndex != 1 {
+			back()
+			return
+		}
+		// Фокус сразу в список: удалённого письма на экране уже не будет.
+		s.app.tapp.SetFocus(s.messages)
+		s.app.showHint()
+		s.deleteMessage(m)
+	})
+}
+
+// deleteMessage — подтверждённое удаление: DeleteItem MoveToDeletedItems
+// (docs/EWS-REFERENCE.md §13). Запрос — только по явному подтверждению;
+// повторное нажатие во время запроса игнорируется; результат применяется к
+// строке по ItemID (список мог пересобраться, пока шёл запрос).
+func (s *mailScreen) deleteMessage(m mail.MessageSummary) {
+	if s.deleting || m.ItemID == "" {
+		return
+	}
+	s.deleting = true
+	itemID, changeKey, wasUnread := m.ItemID, m.ChangeKey, !m.IsRead
+	go func() {
+		err := s.app.client.DeleteMessage(s.app.ctx, itemID, changeKey)
+		if err != nil {
+			s.app.tapp.QueueUpdateDraw(func() {
+				s.deleting = false
+				s.app.log.Warn("удаление письма не удалось", "err", err.Error())
+				var respErr *ews.ResponseError
+				if errors.As(err, &respErr) && respErr.UserHint() != "" {
+					err = fmt.Errorf("%w — %s", err, respErr.UserHint())
+				}
+				s.app.showError(err)
+			})
+			return
+		}
+		s.app.tapp.QueueUpdateDraw(func() {
+			s.deleting = false
+			s.setConn(true)
+			s.applyDelete(itemID, wasUnread)
+			// Без темы и адресов: лог не должен хранить содержимое почты.
+			s.app.log.Info("письмо перемещено в «Удалённые»", "item_id", itemID)
+			s.app.setStatus("Перемещено в «Удалённые»")
+		})
+	}()
+}
+
+// applyDelete — результат DeleteItem по ItemID: строка исчезает, выделение
+// уходит к соседнему письму, total и offset следующей страницы уменьшаются на
+// 1; счётчик непрочитанных — только если удалённое было непрочитанным.
+// Открытое удалённое письмо панель заменяет черновиком новой строки.
+func (s *mailScreen) applyDelete(itemID string, wasUnread bool) {
+	idx := -1
+	for i := range s.items {
+		if s.items[i].ItemID == itemID {
+			idx = i
+			break
+		}
+	}
+	reading := s.reading && s.readingItem.ItemID == itemID
+	if idx < 0 && !reading {
+		return
+	}
+	if idx >= 0 {
+		s.items = append(s.items[:idx], s.items[idx+1:]...)
+		if s.totalInView > 0 {
+			s.totalInView--
+		}
+		if s.offset > 0 {
+			s.offset--
+		}
+		if wasUnread {
+			s.decrementFolderUnread() // внутри — updateListTitle
+		} else {
+			s.updateListTitle()
+		}
+		// Сосед по месту удалённого: следующая строка, у последней — предыдущая.
+		s.restoreRow = idx
+		if s.restoreRow >= len(s.items) {
+			s.restoreRow = len(s.items) - 1
+		}
+		s.restoreID = ""
+		if s.restoreRow >= 0 {
+			s.restoreID = s.items[s.restoreRow].ItemID
+		}
+		s.restoreScroll, _ = s.messages.GetOffset()
+		s.rebuildRows(s.items)
+	}
+	if !reading {
+		return
+	}
+	// Панель чтения: удалённого письма больше нет — черновик новой строки.
+	s.reading = false
+	s.readingEvent = false
+	s.readingItem = mail.MessageSummary{}
+	if s.restoreRow >= 0 && s.restoreRow < len(s.items) {
+		s.showPreview(s.itemRow(s.restoreRow))
+	} else {
+		s.preview.SetText(mutedText(previewEmptyHint))
+		s.previewLinesDirty = true
+	}
 }
 
 // openLinks — g на списке: реестр ссылок выбранного письма. В сводке FindItem
@@ -460,6 +858,7 @@ func (s *mailScreen) loadFolders() {
 			s.app.endLoad(id) // погасит индикатор; selectFolder сменит на «Загрузка писем…»
 			// Стартуем с входящих (distinguished) — отдельным запросом.
 			s.selectFolder(ews.FolderID{}, "Входящие")
+			s.loadMeetings() // UI-2: один запрос встреч за сегодня при старте
 		})
 	}()
 }
@@ -680,12 +1079,16 @@ func (s *mailScreen) toggleTech() {
 }
 
 // setConn — футер сайдбара (V-12): точка зелёная, если последняя EWS-операция
-// прошла, красная при ошибке. Текст на красной — «Нет связи»: «Connected» с
+// прошла, красная при ошибке. Текст на красной — «Нет связи»: «Подключено» с
 // красной точкой врал бы.
 func (s *mailScreen) setConn(ok bool) {
-	s.connColor, s.connLabel = colorConnected, "Connected"
+	s.connColor, s.connLabel = colorConnected, "Подключено"
 	if !ok {
 		s.connColor, s.connLabel = colorError, "Нет связи"
+	} else {
+		// WHY (UI-1): связь вернуло действие пользователя — фоновая проба
+		// больше не нужна и гаснет без сообщения; сообщение остаётся за пробой.
+		s.app.stopProbe()
 	}
 	s.conn.SetText(s.connText(s.connWidth()))
 }
@@ -721,7 +1124,7 @@ func (s *mailScreen) connWidth() int {
 // Обрезаем ДО tview.Escape: усечение escaped-строки разрезало бы тег.
 func (s *mailScreen) connText(w int) string {
 	// V-17: выравнивание как у папок — точка в колонке левого поля (1 клетка,
-	// как рамка списка), «Connected» и адрес — в колонке имён (рамка 1 + отступ
+	// как рамка списка), «Подключено» и адрес — в колонке имён (рамка 1 + отступ
 	// FormatFolder 2), иначе футер выбивался из общей колонки.
 	const padText = 3
 	user := security.Sanitize(s.app.cfg.Username)
@@ -756,6 +1159,7 @@ func (s *mailScreen) selectFolder(id ews.FolderID, name string) {
 	}
 	s.rebuildPending = true
 	s.reading = false // V-15: смена папки — панель снова пустая, не старое письмо
+	s.readingEvent = false
 	s.preview.SetText(mutedText(previewEmptyHint))
 	s.previewLinesDirty = true
 	s.loadMessages()
@@ -773,6 +1177,106 @@ func (s *mailScreen) refreshFolder() {
 		return
 	}
 	s.selectFolder(s.folder, s.folderName)
+	s.loadMeetings() // UI-2: u обновляет и встречи дня
+}
+
+// ensureMeetings грузит встречи, если данные ещё за другой день (вход на
+// экран почты по 1 после полуночи или после первого запроса).
+func (s *mailScreen) ensureMeetings() {
+	now := time.Now()
+	if s.meetingsDay.Year() == now.Year() && s.meetingsDay.YearDay() == now.YearDay() {
+		return
+	}
+	s.loadMeetings()
+}
+
+// loadMeetings запрашивает встречи сегодняшнего дня (CalendarView) для панели
+// «Сегодня». Ответ прежнего дня/запроса отбрасывается по поколению: он не
+// должен затереть уже загруженные встречи (как gen у списка писем).
+func (s *mailScreen) loadMeetings() {
+	if s.app.client == nil {
+		return
+	}
+	now := time.Now()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	end := day.AddDate(0, 0, 1).Add(-time.Second)
+	s.meetingsDay = day
+	s.meetGen++
+	gen := s.meetGen
+	go func() {
+		raw, err := s.app.client.FindEvents(s.app.ctx, day, end)
+		if err != nil {
+			s.app.tapp.QueueUpdateDraw(func() {
+				if gen != s.meetGen {
+					return // устаревший запрос — его ошибка тоже неактуальна
+				}
+				s.app.showError(err)
+			})
+			return
+		}
+		events := DayEvents(mail.Events(raw), day)
+		s.app.tapp.QueueUpdateDraw(func() {
+			if gen != s.meetGen || !s.meetingsDay.Equal(day) {
+				return
+			}
+			s.meetingsData = events
+			if s.meetingsSel >= len(events) {
+				s.meetingsSel = len(events) - 1
+			}
+			s.renderMeetings()
+		})
+	}()
+}
+
+// renderMeetings пересобирает шапку, строки и свёрнутую строку панели.
+func (s *mailScreen) renderMeetings() {
+	if len(s.meetingsData) > 0 && s.meetingsSel < 0 {
+		s.meetingsSel = 0 // первая встреча подсвечена, как сегодняшний день в календаре
+	}
+	s.meetingsHeader.SetListTitle("Сегодня", meetingsCount(len(s.meetingsData)))
+	s.renderMeetingsItems()
+	s.meetingsLine.SetSegments(collapsedMeetingsLine(len(s.meetingsData), s.meetingsData, agendaNow()))
+}
+
+// renderMeetingsItems собирает компактные строки «время — тема» (выбранная —
+// onAccent, прошедшие — muted, как в повестке календаря).
+func (s *mailScreen) renderMeetingsItems() {
+	if s.meetingsSel >= len(s.meetingsData) {
+		s.meetingsSel = len(s.meetingsData) - 1
+	}
+	if len(s.meetingsData) == 0 {
+		s.meetingsSel = -1
+	}
+	now := agendaNow()
+	items := make([][][]agendaSeg, len(s.meetingsData))
+	for i, ev := range s.meetingsData {
+		items[i] = [][]agendaSeg{headSegments(ev, i == s.meetingsSel, now)}
+	}
+	s.meetings.SetItems(items, s.meetingsSel)
+}
+
+// layoutMeetings раскладывает панель встреч под высоту терминала (V-56).
+// Why: ниже 22 строк панель сворачивается в одну строку без фокуса, иначе
+// список писем остался бы без половины экрана.
+// Not to do: решать это в DrawFunc панели — раскладку Flex до следующего
+// кадра не изменить (§4.2, как layoutDetails).
+func (s *mailScreen) layoutMeetings(height int) {
+	if height <= 0 || (s.meetingsLayoutH == height && s.meetingsLayoutH != 0) {
+		return
+	}
+	s.meetingsLayoutH = height
+	folded := height < meetingsFoldH
+	if folded == s.meetingsFolded {
+		return
+	}
+	s.meetingsFolded = folded
+	if folded {
+		s.messagesCol.ResizeItem(s.meetingsCol, 0, 0)
+		s.messagesCol.ResizeItem(s.meetingsLine, 1, 0)
+		return
+	}
+	s.messagesCol.ResizeItem(s.meetingsCol, meetingsPanelH, 0)
+	s.messagesCol.ResizeItem(s.meetingsLine, 0, 0)
 }
 
 // loadMessages догружает страницу писем (FindItem, offset — курсор пагинации).
@@ -1077,6 +1581,7 @@ func (s *mailScreen) showPreview(row int) {
 	// reading=false обязателен: иначе DrawFunc при resize перерисует в неё
 	// старое прочитанное письмо поверх черновика.
 	s.reading = false
+	s.readingEvent = false
 	idx := s.itemIndex(row)
 	if idx < 0 || idx >= len(s.items) {
 		return
@@ -1175,9 +1680,13 @@ func (s *mailScreen) currentFolderUnread() (int, bool) {
 	return 0, false
 }
 
-// cycleFocus перебирает панели почты по кругу (Tab).
+// cycleFocus перебирает панели почты по кругу (Tab): папки → письма →
+// встречи → просмотр. Свёрнутая панель встреч (V-56) пропускается.
 func (s *mailScreen) cycleFocus() {
 	focus := []tview.Primitive{s.folders, s.messages, s.preview}
+	if !s.meetingsFolded {
+		focus = []tview.Primitive{s.folders, s.messages, s.meetings, s.preview}
+	}
 	next := tview.Primitive(s.messages)
 	for i, p := range focus {
 		if s.app.tapp.GetFocus() == p {
@@ -1185,7 +1694,11 @@ func (s *mailScreen) cycleFocus() {
 			break
 		}
 	}
-	s.app.tapp.SetFocus(next)
+	if next == tview.Primitive(s.meetings) {
+		s.focusMeetings()
+	} else {
+		s.app.tapp.SetFocus(next)
+	}
 	// V-23: набор подсказок зависит от фокуса (V-17) — после SetFocus его
 	// пересобирает только showHint; DrawFunc кэш a.hintSegs сам не обновляет.
 	s.app.showHint()

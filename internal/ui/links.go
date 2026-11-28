@@ -53,6 +53,15 @@ func dangerousConfirmText(name string) string {
 		"Макросы и скрипты из почты могут скомпрометировать компьютер.\n\nОткрыть всё равно?"
 }
 
+// deleteConfirmText — текст модала удаления (W-4): отправитель и тема именно
+// этого письма. Адрес показывается всегда (SECURITY.md §4.1), имя — рядом.
+// Оба поля из EWS: Sanitize + tview.Escape (escapeForList).
+func deleteConfirmText(from mail.Address, subject string) string {
+	return "Удалить письмо?\nОт: " + escapeForList(from.String()) +
+		"\nТема: " + escapeForList(subject) +
+		"\n\nПисьмо уйдёт в «Удалённые»."
+}
+
 // showLinks открывает модал ссылок. back — возврат на исходный экран
 // (страница + фокус): модал открывается и из письма, и из встречи, и из
 // повестки, Esc должен возвращать туда, откуда пришли (UI-4).

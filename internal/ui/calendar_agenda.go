@@ -42,10 +42,18 @@ type agendaList struct {
 	sel    int
 	offset int // первая видимая строка раскладки
 
+	// compact — без пустой строки между событиями (панель «Сегодня»: на
+	// четыре строки нужно больше встреч, V-54/V-55). Повестка календаря —
+	// двухстрочный ритм V-51, там разделитель остаётся.
+	compact bool
+
 	rows  []agendaRow // раскладка последнего Draw/ScrollTrack
 	rowW  int
 	onSel func(int)
 }
+
+// SetCompact включает компактную раскладку — по строке на событие.
+func (l *agendaList) SetCompact(compact bool) { l.compact = compact; l.rows = nil }
 
 func newAgendaList() *agendaList {
 	l := &agendaList{Box: tview.NewBox(), sel: -1}
@@ -110,7 +118,7 @@ func (l *agendaList) layout(width int) {
 	l.rowW = width
 	l.rows = l.rows[:0]
 	for i, lines := range l.items {
-		if i > 0 {
+		if i > 0 && !l.compact {
 			l.rows = append(l.rows, agendaRow{ev: -1})
 		}
 		for _, segs := range lines {

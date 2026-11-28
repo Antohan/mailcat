@@ -5,6 +5,8 @@ import (
 	"os"
 	"testing"
 
+	"github.com/gdamore/tcell/v2"
+
 	"mailcat/internal/security"
 )
 
@@ -52,6 +54,55 @@ func TestWriteAttachmentKeepsForeignFile(t *testing.T) {
 	if _, err := os.Stat(foreign); err != nil {
 		t.Fatalf("чужой файл %s удалён: %v", foreign, err)
 	}
+}
+
+// TestConfirmModalStyle (UI-4): окно подтверждения — карточка на поверхности
+// панелей; акцент — только у кнопки с фокусом, окно не залито акцентом.
+// Фокус по умолчанию — первая кнопка («Отмена»), поэтому её заливка акцентная.
+func TestConfirmModalStyle(t *testing.T) {
+	a := newTestApp(t)
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	a.tapp.SetScreen(sim)
+	sim.SetSize(110, 28)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = a.tapp.Run() }()
+	a.tapp.QueueUpdateDraw(func() {
+		a.confirm("Точно?", []string{"Отмена", "Удалить"}, func(int) {})
+	})
+
+	find := func(label string) (x, y int) {
+		for row := 0; row < 28; row++ {
+			if x := runeIndex(simRow(sim, row), label); x >= 0 {
+				return x, row
+			}
+		}
+		t.Fatalf("кнопка %q не найдена на экране", label)
+		return 0, 0
+	}
+	bgAt := func(x, y int) (bg, fg tcell.Color) {
+		_, _, st, _ := sim.GetContent(x, y)
+		fg, bg, _ = st.Decompose()
+		return bg, fg
+	}
+
+	ox, oy := find("Отмена")
+	if bg, fg := bgAt(ox, oy); bg != colorAccent || fg != colorOnAccent {
+		t.Errorf("кнопка с фокусом: фон %v, текст %v; хочу %v/%v", bg, fg, colorAccent, colorOnAccent)
+	}
+	// Строка над кнопкой — пустая поверхность формы: не заливка окна акцентом.
+	if bg, _ := bgAt(ox, oy-1); bg != colorPanelBg {
+		t.Errorf("фон внутри окна %v, хочу colorPanelBg %v", bg, colorPanelBg)
+	}
+	ux, uy := find("Удалить")
+	if bg, fg := bgAt(ux, uy); bg != colorButtonBg || fg != colorTextPrimary {
+		t.Errorf("кнопка без фокуса: фон %v, текст %v; хочу %v/%v", bg, fg, colorButtonBg, colorTextPrimary)
+	}
+
+	a.tapp.Stop()
+	<-done
 }
 
 func TestWriteAttachmentRemovesPartialFile(t *testing.T) {

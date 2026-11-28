@@ -31,6 +31,7 @@ var (
 	colorSelectedBg  = colorAccent
 	colorSelectedFg  = colorOnAccent
 	colorFocusBorder = colorAccent
+	colorButtonBg    = colorHairline // кнопка без фокуса: нейтральная плашка (UI-4)
 )
 
 // applyTheme выбирает палитру по cfg.UI.Theme ("light" по умолчанию).
@@ -93,6 +94,10 @@ func applyDerivedRoles() {
 	colorSelectedBg = colorAccent
 	colorSelectedFg = colorOnAccent
 	colorFocusBorder = colorAccent
+	// WHY (UI-4): кнопка без фокуса — плашка на поверхности окна, а не
+	// акцент: акцент остаётся у кнопки, которую выбрал Enter.
+	// Не делать: красить кнопки в colorTextPrimary — вернётся тёмная заливка.
+	colorButtonBg = colorHairline
 }
 
 // applyStyles переносит палитру в глобальные стили tview.

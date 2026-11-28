@@ -86,13 +86,13 @@ func TestFormatFolderEscaped(t *testing.T) {
 	}
 }
 
-// TestPaintFocusFramesWired (UI-6): все пять панелей почты/календаря
+// TestPaintFocusFramesWired (UI-6): все шесть панелей почты/календаря
 // зарегистрированы под акцентную рамку; хук возвращает false — отрисовка
 // продолжается.
 func TestPaintFocusFramesWired(t *testing.T) {
 	a := newTestApp(t)
-	if len(a.focusPanels) != 5 {
-		t.Fatalf("панелей с рамкой фокуса = %d, хочу 5", len(a.focusPanels))
+	if len(a.focusPanels) != 6 {
+		t.Fatalf("панелей с рамкой фокуса = %d, хочу 6", len(a.focusPanels))
 	}
 	if a.paintFocusFrames(nil) {
 		t.Error("paintFocusFrames прервал отрисовку (вернул true)")
@@ -142,17 +142,34 @@ func TestFormatHint(t *testing.T) {
 // показывается; без opt-сегментов текст не меняется.
 func TestFormatHintFit(t *testing.T) {
 	full := formatHint(hintMail)
-	if got := formatHintFit(hintMail, 120); got != full {
-		t.Errorf("широкий экран: подсказка урезана")
-	}
 	fullW := tview.TaggedStringWidth(full)
+	if got := formatHintFit(hintMail, fullW); got != full {
+		t.Errorf("полная ширина: подсказка урезана")
+	}
 	narrow := formatHintFit(hintMail, fullW-1)
-	if strings.Contains(narrow, "панели") {
+	// Последний opt-сегмент — «m прочитано» (W-3): он снимается первым.
+	if strings.Contains(narrow, "прочитано") {
 		t.Errorf("узкий экран: необязательный сегмент не снят: %q", narrow)
 	}
 	if tview.TaggedStringWidth(narrow) > fullW-1 {
 		t.Errorf("узкий экран: подсказка всё ещё шире (%d > %d)",
 			tview.TaggedStringWidth(narrow), fullW-1)
+	}
+	// W-4: «d удалить» видна на 132 колонках (в списке первой снимается
+	// «m прочитано»), на списке к 100 снимается и она. В панели чтения набор
+	// короче: после снятия «m» «d» ещё влезает в 100 — иначе не выполнены
+	// оба требования плана (см. HANDOFF → Не трогать).
+	if got := formatHintFit(hintMail, 132); !strings.Contains(got, "удалить") {
+		t.Errorf("письма: на 132 колонках нет «d удалить»: %q", got)
+	}
+	if got := formatHintFit(hintReading, 132); !strings.Contains(got, "удалить") {
+		t.Errorf("чтение: на 132 колонках нет «d удалить»: %q", got)
+	}
+	if got := formatHintFit(hintMail, 100); strings.Contains(got, "удалить") {
+		t.Errorf("письма: на 100 колонках «d удалить» не снята: %q", got)
+	}
+	if got := formatHintFit(hintReading, 100); strings.Contains(got, "прочитано") {
+		t.Errorf("чтение: на 100 колонках «m прочитано» не снята: %q", got)
 	}
 	custom := []hintSeg{{"Esc", "назад", false}, {"q", "выход", false}}
 	if got := formatHintFit(custom, 3); got != formatHint(custom) {
@@ -299,7 +316,11 @@ func TestCycleFocusUpdatesHint(t *testing.T) {
 		t.Errorf("Tab из просмотра не обновил подсказку: %q", a.hint.GetText(false))
 	}
 	a.mail.cycleFocus() // папки → письма
-	a.mail.cycleFocus() // письма → просмотр
+	a.mail.cycleFocus() // письма → встречи
+	if a.tapp.GetFocus() != a.mail.meetings || a.hint.GetText(false) != formatHint(hintMeetings) {
+		t.Errorf("Tab из списка не перевёл на встречи с их подсказками: %q", a.hint.GetText(false))
+	}
+	a.mail.cycleFocus() // встречи → просмотр
 	if a.tapp.GetFocus() != a.mail.preview || a.hint.GetText(false) != formatHint(hintReading) {
 		t.Errorf("возврат в просмотр не вернул подсказки панели: %q", a.hint.GetText(false))
 	}

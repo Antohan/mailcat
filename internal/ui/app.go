@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -54,7 +55,7 @@ type hintSeg struct {
 var (
 	// V-17: «←/→ панели» — стрелки переключают панели; сегмент opt: на 100
 	// колонках подсказка иначе не влезает и обрезала бы «q».
-	hintMail = []hintSeg{{"↑↓", "выбор", false}, {"Enter", "читать", false}, {"u", "обновить", false}, {"v", "вложения", false}, {"g", "ссылки", false}, {"←/→", "панели", true}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintMail = []hintSeg{{"↑↓", "выбор", false}, {"Enter", "читать", false}, {"u", "обновить", false}, {"v", "вложения", false}, {"g", "ссылки", false}, {"←/→", "панели", true}, {"d", "удалить", true}, {"m", "прочитано", true}, {"1/2", "экран", false}, {"q", "выход", false}}
 	// V-24: у панели папок свой набор — из папок можно только → в письма,
 	// v/g там не работают. Все сегменты обязательные: набор укладывается в
 	// 100 колонок без opt (проверяет тест), иначе терялась бы «q».
@@ -63,14 +64,21 @@ var (
 	// V-47: «t сегодня» — opt: на 100 колонках влезает, уже — снимает formatHintFit.
 	hintCalendarGrid   = []hintSeg{{"←→↑↓", "день", false}, {"n/p", "месяц", false}, {"t", "сегодня", true}, {"Enter", "повестка", false}, {"1/2", "экран", false}, {"q", "выход", false}}
 	hintCalendarAgenda = []hintSeg{{"↑↓", "встреча", false}, {"Enter", "детали", false}, {"Esc", "к сетке", false}, {"g", "ссылки", false}, {"t", "сегодня", true}, {"1/2", "экран", false}, {"q", "выход", false}}
-	hintDetails        = []hintSeg{{"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	// UI-2: панель «Сегодня» — только работающие на ней клавиши (u здесь нет:
+	// обновление дня — из списка писем).
+	hintMeetings = []hintSeg{{"↑↓", "встреча", false}, {"Enter", "детали", false}, {"Esc", "к письмам", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintDetails  = []hintSeg{{"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"1/2", "экран", false}, {"q", "выход", false}}
 	// V-15: панель чтения — стрелки листают тело, v/g работают без ухода
 	// на отдельную страницу.
-	hintReading     = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"1/2", "экран", false}, {"q", "выход", false}}
-	hintEvent       = []hintSeg{{"Esc", "к календарю", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
-	hintLinks       = []hintSeg{{"Enter", "открыть", false}, {"Esc", "назад", false}}
-	hintAttachments = []hintSeg{{"s", "сохранить", false}, {"o", "открыть", false}, {"Esc", "назад", false}}
-	hintConfirm     = []hintSeg{{"←→", "выбор", false}, {"Enter", "подтвердить", false}}
+	hintReading = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"d", "удалить", true}, {"m", "прочитано", true}, {"1/2", "экран", false}, {"q", "выход", false}}
+	// UI-3: у экрана встречи (только из календаря) возврат — к повестке.
+	hintEvent = []hintSeg{{"Esc", "к календарю", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	// UI-5: встреча из «Сегодня» читается в панели просмотра — набор без
+	// клавиш письма (v/m/d на встрече не действуют).
+	hintReadingEvent = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к встречам", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintLinks        = []hintSeg{{"Enter", "открыть", false}, {"Esc", "назад", false}}
+	hintAttachments  = []hintSeg{{"s", "сохранить", false}, {"o", "открыть", false}, {"Esc", "назад", false}}
+	hintConfirm      = []hintSeg{{"←→", "выбор", false}, {"Enter", "подтвердить", false}}
 )
 
 // bordered — панель почты/календаря с рамкой (UI-6): у Box нет геттера цвета
@@ -105,6 +113,9 @@ type App struct {
 	topLeft *tview.TextView
 	detail  *tview.TextView // экран деталей письма (страница pageDetails)
 	event   *tview.TextView // экран деталей встречи (страница pageEvent)
+	// UI-5: возврат с экрана встречи (из календаря) — колбэком (инвариант
+	// плана); экран из почтовой панели больше не открывается.
+	eventBack func()
 
 	// Колонка чтения письма (V-5, П.1): спейсеры по бокам a.detail; ширина
 	// readWidth по центру или вся ширина минус поля на узком терминале.
@@ -125,6 +136,15 @@ type App struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// UI-1: проба связи после ошибки. probeConn подменяется в тестах;
+	// probeBase — пауза до первой попытки (дальше notify.NextBackoff).
+	// probeOn/probeGen — одна проба: ошибка во время пробы вторую не
+	// запускает, успешное действие пользователя гасит её по поколению.
+	probeConn func(context.Context) error
+	probeBase time.Duration
+	probeOn   atomic.Bool
+	probeGen  atomic.Int64
 
 	// Поколение строки сообщений (UI-7): showError запускает таймер
 	// автоочистки; каждое новое сообщение меняет поколение, и устаревший
@@ -171,6 +191,14 @@ func New(cfg *config.Config, client *ews.Client, log *slog.Logger) *App {
 		log:    log,
 		ctx:    ctx,
 		cancel: cancel,
+
+		probeBase: 5 * time.Second,
+	}
+	if client != nil {
+		a.probeConn = func(ctx context.Context) error {
+			_, err := client.FindDistinguishedMessages(ctx, "inbox", 1, 0)
+			return err
+		}
 	}
 	a.tapp = tview.NewApplication()
 	a.pages = tview.NewPages()
@@ -201,6 +229,7 @@ func New(cfg *config.Config, client *ews.Client, log *slog.Logger) *App {
 	a.focusPanels = []focusPanel{
 		{a.mail.folders, nil}, // V-16: у папок и просмотра заголовка нет
 		{a.mail.messages, a.mail.messagesHeader},
+		{a.mail.meetings, a.mail.meetingsHeader}, // UI-2: «Сегодня» под списком
 		{a.mail.preview, nil},
 		{a.calendar.grid, a.calendar.gridHeader},
 		{a.calendar.agenda, a.calendar.agendaHeader},
@@ -271,7 +300,9 @@ func New(cfg *config.Config, client *ews.Client, log *slog.Logger) *App {
 	event.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		switch event.Key() {
 		case tcell.KeyEsc:
-			a.pages.SwitchToPage(pageCalendar)
+			// UI-3: возврат — колбэком открывшего экрана, а не жёстко
+			// в календарь (инвариант плана).
+			a.eventBack()
 			a.showHint()
 			return nil
 		case tcell.KeyRune:
@@ -287,6 +318,12 @@ func New(cfg *config.Config, client *ews.Client, log *slog.Logger) *App {
 		return event
 	})
 	a.event = event
+	// Запасной возврат — в календарь: showEvent всегда перекрывает его
+	// колбэком открывшего экрана (UI-3).
+	a.eventBack = func() {
+		a.pages.SwitchToPage(pageCalendar)
+		a.tapp.SetFocus(a.calendar.agenda)
+	}
 	a.pages.AddPage(pageEvent, event, true, false)
 
 	// Верхний бар (V-11): одна строка — «mailcat · <папка>» на всю ширину.
@@ -435,6 +472,7 @@ func (a *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
 			a.pages.SwitchToPage(pageMail)
 			a.updateTopBar() // V-31: на почте — папка
 			a.showHint()
+			a.mail.ensureMeetings() // UI-2: вошли на почту — день мог смениться
 			return nil
 		case '2':
 			// Сначала страница и подсказка, потом ensureLoaded: без кэша
@@ -511,10 +549,11 @@ func (a *App) layoutDetails(w int) {
 	}
 }
 
-// showEventDetails выводит детали встречи: шапка в типографике письма (V-36),
+// eventRender собирает экран встречи: шапка в типографике письма (V-36),
 // описание — тем же конвейером (реестр ссылок + formatBody/Sanitize+Escape),
-// пустое — заглушкой. Ссылки «Места» и тела попадают в модал g.
-func (a *App) showEventDetails(ev mail.Event, body mail.EventBody) {
+// пустое — заглушкой. Ссылки «Места» и тела отдаются вызывающему (UI-3: `g`
+// в почтовой панели берёт их, не открывая экран).
+func eventRender(ev mail.Event, body mail.EventBody) (string, []mail.LinkInfo) {
 	reg := mail.NewLinkRegistry()
 	header := FormatEventHeader(ev, reg)
 	var text string
@@ -528,9 +567,15 @@ func (a *App) showEventDetails(ev mail.Event, body mail.EventBody) {
 	} else {
 		text = formatted
 	}
-	a.currentLinks = reg.List()
+	return header + text, reg.List()
+}
+
+// showEventDetails выводит детали встречи, ссылки — в модал g.
+func (a *App) showEventDetails(ev mail.Event, body mail.EventBody) {
+	text, links := eventRender(ev, body)
+	a.currentLinks = links
 	a.currentAttachments = nil
-	a.event.SetText(header + text)
+	a.event.SetText(text)
 	a.event.ScrollToBeginning()
 	a.pages.SwitchToPage(pageEvent)
 	a.tapp.SetFocus(a.event)
@@ -710,8 +755,16 @@ func (a *App) pageHintSegs() []hintSeg {
 	case pageConfirm:
 		return hintConfirm
 	default:
+		// UI-2: панель встреч — свой набор (↑↓/Esc/1/2/q).
+		if a.tapp.GetFocus() == a.mail.meetings {
+			return hintMeetings
+		}
 		// V-15: фокус в панели чтения после Enter — набор клавиш панели,
 		// а не списка (там Enter «читать», здесь Esc «к списку»).
+		// UI-5: в панели открыта встреча — набор без v/m/d.
+		if a.mail.readingEvent && a.tapp.GetFocus() == a.mail.preview {
+			return hintReadingEvent
+		}
 		if a.mail.reading && a.tapp.GetFocus() == a.mail.preview {
 			return hintReading
 		}
@@ -740,6 +793,7 @@ func (a *App) showError(err error) {
 	if a.mail != nil {
 		a.mail.setConn(false) // красная точка в сайдбаре (V-4)
 	}
+	a.startProbe() // UI-1: после любой ошибки проверяем связь сами
 	gen := a.statusGen
 	a.status.SetTextColor(colorError)
 	a.status.SetText("Ошибка: " + msg + "  ·  u — повторить")
@@ -762,6 +816,59 @@ func (a *App) clearError(gen int) {
 	a.setStatus("")
 }
 
+// startProbe запускает единственную фоновую пробу связи (UI-1): запрос чтения
+// с паузой 5 с · 2ⁿ (максимум 5 минут). Неудачи пробы не пишут в статус —
+// одна ошибка, а не серия.
+// WHY: ошибка во время пробы вторую не запускает, иначе серия неудач
+// поднимает серию запросов; поколение гасит пробу, когда связь вернуло
+// действие пользователя, а a.ctx — при выходе.
+// Не делать: повторять пробой неудавшееся действие — она только читает.
+func (a *App) startProbe() {
+	if a.probeConn == nil || !a.probeOn.CompareAndSwap(false, true) {
+		return
+	}
+	gen := a.probeGen.Add(1)
+	go a.probeLoop(gen)
+}
+
+// probeLoop — попытки пробы с backoff; успех — зелёный индикатор и одно
+// сообщение. Выход — по отмене a.ctx или по смене поколения (проба не нужна).
+func (a *App) probeLoop(gen int64) {
+	fails := 0
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-time.After(notify.NextBackoff(a.probeBase, fails)):
+		}
+		if a.probeGen.Load() != gen || !a.probeOn.Load() {
+			return
+		}
+		if err := a.probeConn(a.ctx); err != nil {
+			fails++
+			continue
+		}
+		a.tapp.QueueUpdateDraw(func() {
+			if a.probeGen.Load() != gen || !a.probeOn.Load() {
+				return // связь вернуло действие пользователя — без сообщения
+			}
+			a.probeOn.Store(false)
+			a.probeGen.Add(1)
+			a.mail.setConn(true)
+			a.setStatus("Связь восстановлена — u — обновить")
+		})
+		return
+	}
+}
+
+// stopProbe гасит пробу без сообщения (UI-1): связь вернуло действие
+// пользователя. Поколение не совпадёт с ожидающим probeLoop.
+func (a *App) stopProbe() {
+	if a.probeOn.Swap(false) {
+		a.probeGen.Add(1)
+	}
+}
+
 // paintFocusFrames красит рамку панели с фокусом акцентным цветом, у
 // остальных прячет её (UI-6, RD-2). Хук before-draw — единственная точка,
 // которая видит все смены фокуса: Tab/←/→ (mail.go), клик мыши, возврат из
@@ -776,8 +883,9 @@ func (a *App) paintFocusFrames(screen tcell.Screen) bool {
 	// V-5: пересборка колонки чтения (П.1) — до отрисовки кадра. screen nil —
 	// в юнит-тестах хук зовут без экрана (TestPaintFocusFramesWired).
 	if screen != nil {
-		if w, _ := screen.Size(); w > 0 {
+		if w, h := screen.Size(); w > 0 {
 			a.layoutDetails(w)
+			a.mail.layoutMeetings(h) // UI-2/V-56: свёрнутая панель «Сегодня»
 		}
 	}
 	for _, p := range a.focusPanels {
