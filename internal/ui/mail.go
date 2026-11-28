@@ -714,8 +714,8 @@ func (s *mailScreen) deleteMessage(m mail.MessageSummary) {
 			s.setConn(true)
 			s.applyDelete(itemID, wasUnread)
 			// Без темы и адресов: лог не должен хранить содержимое почты.
-			s.app.log.Info("письмо удалено в «Удалённые»", "item_id", itemID)
-			s.app.setStatus("Удалено в «Удалённые»")
+			s.app.log.Info("письмо перемещено в «Удалённые»", "item_id", itemID)
+			s.app.setStatus("Перемещено в «Удалённые»")
 		})
 	}()
 }
