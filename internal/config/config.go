@@ -4,6 +4,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"net/url"
 	"os"
@@ -18,8 +19,8 @@ type Config struct {
 	Server          string   `toml:"server"`
 	Username        string   `toml:"username"`
 	CAPath          string   `toml:"ca_path"`
-	OrgDomain       string   `toml:"org_domain"`  // один домен (простой случай)
-	OrgDomains      []string `toml:"org_domains"` // несколько: приоритетнее org_domain
+	OrgDomain       string   `toml:"org_domain,omitempty"` // устаревший: при сохранении уходит в org_domains
+	OrgDomains      []string `toml:"org_domains"`          // несколько: приоритетнее org_domain
 	PageSize        int      `toml:"page_size"`
 	MaxAttachmentMB int      `toml:"max_attachment_mb"`
 
@@ -136,11 +137,17 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("поле server обязательно (адрес Exchange, например https://mail.company.example)")
 	}
 	u, err := url.Parse(c.Server)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("server должен быть https-адресом, получено %q", c.Server)
+	if err != nil {
+		// WHY: url.Parse кладёт исходную строку в текст ошибки, а в server
+		// теоретически могут оказаться учётные данные (SECURITY.md §2).
+		// Not to do: оборачивать err — пароль уйдёт в сообщение и в лог.
+		return fmt.Errorf("server: некорректный URL, нужен https-адрес Exchange")
 	}
 	if u.User != nil {
 		return fmt.Errorf("server не должен содержать учётные данные (user:pass@host) — пароль хранится в Keychain, а не в конфиге")
+	}
+	if u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("server должен быть https-адресом, получено: схема %q, хост %q", u.Scheme, u.Host)
 	}
 	if c.Username == "" {
 		return fmt.Errorf("поле username обязательно (DOMAIN\\user или user@company.example)")
@@ -176,6 +183,77 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("notify.min_importance: допустимо low|normal|high, получено %q", c.Notify.MinImportance)
 	}
+	return nil
+}
+
+// managedHeader — первая строка сохранённого файла: он принадлежит приложению.
+const managedHeader = "# Файл управляется mailcat; правки вручную будут перезаписаны при сохранении из приложения.\n"
+
+// Save записывает конфигурацию атомарно: каталог 0700, временный файл 0600 в
+// том же каталоге, замена одним переименованием — на диске всегда цельный
+// файл (SECURITY.md §6). Невалидный конфиг не пишется. Комментарии прежнего
+// файла не сохраняются: файл принадлежит приложению (PLAN-ITER6 N-1).
+func Save(path string, c *Config) error {
+	path = ExpandHome(path)
+	if err := c.Validate(); err != nil {
+		return fmt.Errorf("конфигурация не сохранена в %s: %w", path, err)
+	}
+	out := *c
+	// WHY: устаревший org_domain при сохранении превращается в org_domains,
+	// чтобы новых файлов со старым ключом не появлялось.
+	// Not to do: писать оба ключа — org_domains приоритетнее, старая копия путает.
+	if out.OrgDomain != "" {
+		if len(out.OrgDomains) == 0 {
+			out.OrgDomains = []string{out.OrgDomain}
+		}
+		out.OrgDomain = ""
+	}
+	var buf bytes.Buffer
+	buf.WriteString(managedHeader)
+	buf.WriteString("\n")
+	if err := toml.NewEncoder(&buf).Encode(&out); err != nil {
+		return fmt.Errorf("не удалось сериализовать конфигурацию %s: %w", path, err)
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("не удалось создать каталог %s: %w", dir, err)
+	}
+	// WHY: MkdirAll не понижает права существующего каталога, а SECURITY.md §6
+	// требует 0700. Права меняем только у каталога конфига по умолчанию: путь
+	// приходит извне, и chmod чужого каталога («~/», текущего) — потеря прав.
+	// Not to do: полагаться только на platform.CheckFilePerm при старте.
+	if dir == filepath.Dir(DefaultPath()) {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("не удалось выставить права каталога %s: %w", dir, err)
+		}
+	}
+	f, err := os.CreateTemp(dir, ".mailcat-*.toml")
+	if err != nil {
+		return fmt.Errorf("не удалось создать временный файл в %s: %w", dir, err)
+	}
+	tmp := f.Name()
+	done := false
+	defer func() {
+		if !done {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(buf.Bytes()); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("не удалось записать конфигурацию %s: %w", path, err)
+	}
+	// Sync до rename: иначе после сбоя питания на диске может остаться пустой файл.
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("не удалось записать конфигурацию %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("не удалось записать конфигурацию %s: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("не удалось заменить конфигурацию %s: %w", path, err)
+	}
+	done = true
 	return nil
 }
 

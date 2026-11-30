@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,6 +175,117 @@ func TestLoadLegacyOrgDomain(t *testing.T) {
 	}
 }
 
+// TestSaveRoundTrip: Load → Save → Load даёт тот же конфиг; файл 0600,
+// каталог 0700, первой строкой — отметка «управляется mailcat», org_domain
+// переписан в org_domains, временных файлов не осталось.
+func TestSaveRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.toml")
+	text := "server = \"https://mail.company.example\"\n" +
+		"username = 'COMPANY\\ivanov'\n" +
+		"page_size = 25\n" +
+		"org_domain = \"company.example\"\n\n" +
+		"[ui]\ntheme = \"dark\"\n"
+	if err := os.WriteFile(src, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(src)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	outDir := filepath.Join(dir, "sub")
+	dst := filepath.Join(outDir, "config.toml")
+	if err := Save(dst, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	info, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("права файла %o, хочу 600", perm)
+	}
+	dinfo, err := os.Stat(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := dinfo.Mode().Perm(); perm != 0o700 {
+		t.Errorf("права каталога %o, хочу 700", perm)
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("в каталоге %d файлов, хочу 1 (временный не удалён)", len(entries))
+	}
+	raw, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(raw), "# Файл управляется mailcat") {
+		t.Errorf("первая строка без отметки «управляется mailcat»: %q", string(raw[:40]))
+	}
+	if strings.Contains(string(raw), "org_domain =") || !strings.Contains(string(raw), "org_domains = [\"company.example\"]") {
+		t.Errorf("org_domain не переписан в org_domains:\n%s", raw)
+	}
+
+	got, err := Load(dst)
+	if err != nil {
+		t.Fatalf("повторный Load: %v", err)
+	}
+	if domains := got.InternalDomains(); len(domains) != 1 || domains[0] != "company.example" {
+		t.Errorf("InternalDomains() = %v", domains)
+	}
+	if got.PageSize != 25 || got.UI.Theme != "dark" {
+		t.Errorf("после загрузки page_size=%d theme=%q", got.PageSize, got.UI.Theme)
+	}
+	// Сравниваем канонические записи: nil- и пустые срезы кодируются одинаково.
+	dst2 := filepath.Join(dir, "again.toml")
+	if err := Save(dst2, got); err != nil {
+		t.Fatalf("повторный Save: %v", err)
+	}
+	raw2, err := os.ReadFile(dst2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(raw, raw2) {
+		t.Errorf("Load → Save → Load → Save разошёлся:\n--- %s\n+++ %s", raw, raw2)
+	}
+}
+
+// TestSaveInvalid: невалидный конфиг не пишется, прежний файл не тронут,
+// временного файла не осталось.
+func TestSaveInvalid(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	old := "server = \"https://old.example\"\nusername = \"user\"\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := Save(path, Defaults()) // без server невалиден
+	if err == nil {
+		t.Fatal("Save: ждал ошибку валидации")
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Errorf("ошибка без пути: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != old {
+		t.Errorf("прежний файл изменён: %q", raw)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("в каталоге %d файлов, хочу 1 (временный не удалён)", len(entries))
+	}
+}
+
 // TestLoadHiddenFolders: [ui] hidden_folders читается списком (iter2 UI-1:
 // техпапки, которые пользователь хочет скрыть полностью).
 func TestLoadHiddenFolders(t *testing.T) {
@@ -228,6 +340,52 @@ func TestValidate(t *testing.T) {
 				t.Errorf("ошибка %q не упоминает %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+// TestValidateNoCredentialsInError: учётные данные из server не попадают в
+// текст ошибки ни при проверке схемы, ни при ошибке разбора URL (§2).
+func TestValidateNoCredentialsInError(t *testing.T) {
+	for _, server := range []string{
+		"http://ivanov:secret@corp.example",
+		"https://ivanov:secret@ho st",
+		"ivanov:secret@corp.example",
+	} {
+		cfg := Defaults()
+		cfg.Username = `COMPANY\ivanov`
+		cfg.Server = server
+		err := cfg.Validate()
+		if err == nil {
+			t.Fatalf("%s: ожидал ошибку", server)
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Errorf("ошибка раскрывает пароль: %v", err)
+		}
+	}
+}
+
+// TestSaveDefaultDirPerms: каталог конфига по умолчанию, заранее созданный с
+// 0755, после Save — 0700 (SECURITY.md §6).
+func TestSaveDefaultDirPerms(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := DefaultPath()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Defaults()
+	cfg.Server = "https://mail.company.example"
+	cfg.Username = `COMPANY\ivanov`
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Errorf("права каталога %o, хочу 700", perm)
 	}
 }
 
