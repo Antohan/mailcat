@@ -34,6 +34,7 @@ const (
 	pageAttachments = "attachments"
 	pageConfirm     = "confirm"
 	pageSettings    = "settings"
+	pageReport      = "report" // N-6: отчёт «Проверить подключение»
 
 	// errStatusTTL — сколько висит ошибка в статус-баре до автоочистки
 	// (UI-7): хватает прочитать текст, статус-бар не «залипает».
@@ -82,6 +83,9 @@ var (
 	hintConfirm      = withSettingsHint([]hintSeg{{"←→", "выбор", false}, {"Enter", "подтвердить", false}})
 	// N-2: на самой странице настроек — только её клавиши.
 	hintSettings = []hintSeg{{"Enter/Tab", "применить", false}, {"Esc", "закрыть", false}}
+	// N-6: отчёт проверки подключения поверх настроек (Ctrl+P тоже возвращает
+	// к форме, но в подсказке дублировался бы «настройки»).
+	hintReport = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "настройки", false}}
 )
 
 // settingsHintSeg — необязательный сегмент «Ctrl+P настройки»: на экране
@@ -167,6 +171,10 @@ type App struct {
 	// settingsRestoring — restoreSetting меняет виджет; его changed/selected
 	// колбэки не должны запускать повторное применение (рекурсия).
 	settingsRestoring bool
+	// N-6: хуки диагностики и Keychain — через опцию New (internal/ui не
+	// импортирует cmd); suspend — тестовая точка для кнопки «Обновить пароль».
+	hooks   SetupHooks
+	suspend func(func())
 
 	// startLoadsDone — закончились стартовые загрузки: одноразовая подсказка
 	// «Ctrl+P — настройки» (N-2), ошибку и индикатор она не трогает.
@@ -236,6 +244,12 @@ func WithConfigPath(path string) Option {
 	}
 }
 
+// WithSetupHooks передаёт окну настроек проверку подключения и запись пароля
+// (N-6): nil-хук — соответствующая кнопка сообщает «недоступно».
+func WithSetupHooks(hooks SetupHooks) Option {
+	return func(a *App) { a.hooks = hooks }
+}
+
 // withSaveConfig подменяет запись конфига (тесты отката при сбое диска).
 func withSaveConfig(save func(string, *config.Config) error) Option {
 	return func(a *App) { a.saveCfg = save }
@@ -273,6 +287,7 @@ func New(cfg *config.Config, client *ews.Client, log *slog.Logger, opts ...Optio
 		}
 	}
 	a.tapp = tview.NewApplication()
+	a.suspend = func(f func()) { a.tapp.Suspend(f) }
 	a.pages = tview.NewPages()
 	a.status = tview.NewTextView()
 	a.hint = tview.NewTextView().
@@ -610,18 +625,22 @@ func (a *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
 	}
 	front, _ := a.pages.GetFrontPage()
 	// N-2: Ctrl+P открывает и закрывает настройки с любого экрана.
+	// N-6: из отчёта Ctrl+P возвращает к форме настроек.
 	if event.Key() == tcell.KeyCtrlP {
-		if front == pageSettings {
+		switch front {
+		case pageSettings:
 			a.closeSettings()
-		} else {
+		case pageReport:
+			a.closeDoctorReport()
+		default:
 			a.openSettings()
 		}
 		return nil
 	}
-	// Пока окно настроек открыто, глобальные 1/2/q не действуют — иначе их
-	// не ввести в поле (инвариант плана). Проверка — по верхней странице,
-	// не по фокусу виджета.
-	if front == pageSettings {
+	// Пока окно настроек (или отчёт поверх него) открыто, глобальные 1/2/q не
+	// действуют — иначе их не ввести в поле (инвариант плана). Проверка — по
+	// верхней странице, не по фокусу виджета.
+	if front == pageSettings || front == pageReport {
 		return event
 	}
 	switch event.Key() {
@@ -929,6 +948,8 @@ func (a *App) pageHintSegs() []hintSeg {
 		return hintConfirm
 	case pageSettings:
 		return hintSettings
+	case pageReport:
+		return hintReport
 	default:
 		// UI-2: панель встреч — свой набор (↑↓/Esc/1/2/q).
 		if a.tapp.GetFocus() == a.mail.meetings {

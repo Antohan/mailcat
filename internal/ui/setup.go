@@ -16,11 +16,13 @@ import (
 	"mailcat/internal/config"
 )
 
-// SetupHooks — зависимости окна первичной настройки: проверка подключения
-// (отчёт doctor и признак успеха) и запись конфига.
+// SetupHooks — зависимости окон настройки и настроек: проверка подключения
+// (отчёт doctor и признак успеха), запись пароля в Keychain (N-6) и запись
+// конфига (только первичная настройка, N-5).
 type SetupHooks struct {
-	Check func(*config.Config) (string, bool)
-	Save  func(*config.Config) error
+	Check         func(*config.Config) (string, bool)
+	Save          func(*config.Config) error
+	StorePassword func(username string) error
 }
 
 // setupSection — единственный раздел формы на первом запуске: остальные

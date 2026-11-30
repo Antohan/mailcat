@@ -46,6 +46,90 @@ func settingsIndex(t *testing.T, a *App, section, title string) int {
 
 func ctrlP() *tcell.EventKey { return tcell.NewEventKey(tcell.KeyCtrlP, 0, tcell.ModCtrl) }
 
+// TestSettingsButtons: в форме настроек после полей — две кнопки N-6.
+func TestSettingsButtons(t *testing.T) {
+	a, _ := newSettingsTestApp(t)
+	a.openSettings()
+	if got := a.settingsForm.GetButtonCount(); got != 2 {
+		t.Fatalf("кнопок %d, хочу 2", got)
+	}
+	if got := a.settingsForm.GetButton(0).GetLabel(); got != "Обновить пароль" {
+		t.Errorf("кнопка 0 = %q", got)
+	}
+	if got := a.settingsForm.GetButton(1).GetLabel(); got != "Проверить подключение" {
+		t.Errorf("кнопка 1 = %q", got)
+	}
+}
+
+// TestSettingsUpdatePassword: «Обновить пароль» сворачивает TUI и зовёт хук с
+// логином из поля (даже неприменённым), приложение пароль не хранит; успех —
+// «применится после перезапуска», ошибка — в строке сообщений.
+func TestSettingsUpdatePassword(t *testing.T) {
+	var got string
+	a, _ := newSettingsTestApp(t, WithSetupHooks(SetupHooks{
+		StorePassword: func(username string) error {
+			got = username
+			return nil
+		},
+	}))
+	a.openSettings()
+	login := a.settingsForm.GetFormItem(settingsIndex(t, a, "Подключение", "логин")).(*tview.InputField)
+	login.SetText(" new@example ")
+	suspended := false
+	a.suspend = func(f func()) { suspended = true; f() }
+
+	a.updatePassword()
+	if !suspended {
+		t.Error("пароль запрошен без Suspend — терминал занят tview")
+	}
+	if got != "new@example" {
+		t.Errorf("логин для Keychain = %q, хочу new@example", got)
+	}
+	if want := "Пароль обновлён — применится после перезапуска"; a.status.GetText(false) != want {
+		t.Errorf("статус = %q, хочу %q", a.status.GetText(false), want)
+	}
+
+	a.hooks.StorePassword = func(string) error { return errors.New("отказ Keychain") }
+	a.updatePassword()
+	if got := a.status.GetText(false); !strings.Contains(got, "отказ Keychain") {
+		t.Errorf("ошибка не показана: %q", got)
+	}
+}
+
+// TestSettingsDoctorReport: «Проверить подключение» гоняет doctor по значениям
+// формы и открывает отчёт страницей поверх настроек; Esc возвращает к форме.
+func TestSettingsDoctorReport(t *testing.T) {
+	var checked *config.Config
+	a, _ := newSettingsTestApp(t, WithSetupHooks(SetupHooks{
+		Check: func(c *config.Config) (string, bool) {
+			checked = c
+			return "mailcat doctor\n[1/4] OK", true
+		},
+	}))
+	a.openSettings()
+	server := a.settingsForm.GetFormItem(settingsIndex(t, a, "Подключение", "сервер")).(*tview.InputField)
+	server.SetText("https://other.example")
+	a.suspend = func(f func()) { f() }
+
+	a.checkConnection()
+	if front, _ := a.pages.GetFrontPage(); front != pageReport {
+		t.Fatalf("отчёт не открыт: %q", front)
+	}
+	if checked == nil || checked.Server != "https://other.example" {
+		t.Errorf("doctor не получил значение из формы: %+v", checked)
+	}
+	if got := a.hint.GetText(false); got != formatHint(hintReport) {
+		t.Errorf("подсказка отчёта = %q", got)
+	}
+	a.closeDoctorReport()
+	if front, _ := a.pages.GetFrontPage(); front != pageSettings {
+		t.Errorf("Esc не вернул к настройкам: %q", front)
+	}
+	if !a.settingsForm.HasFocus() {
+		t.Error("фокус не вернулся в форму настроек")
+	}
+}
+
 // TestSettingsOpenClose: Ctrl+P открывает форму, повторный — закрывает и
 // возвращает фокус и подсказку почты; 1/2/q на странице настроек не действуют.
 func TestSettingsOpenClose(t *testing.T) {

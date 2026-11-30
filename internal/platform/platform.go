@@ -36,6 +36,26 @@ func KeychainPassword() (string, error) {
 	return strings.TrimRight(string(out), "\r\n"), nil
 }
 
+// StoreKeychainPassword записывает пароль сервиса mailcat в Keychain macOS:
+// security add-generic-password -U обновляет существующую запись или создаёт
+// новую (PLAN-ITER6 N-6). Пароля в аргументах нет — macOS запрашивает его
+// скрыто на унаследованном терминале; через приложение и ошибки он не идёт
+// (SECURITY.md §2). Вызывать только при свёрнутом TUI (tview.Suspend).
+func StoreKeychainPassword(username string) error {
+	if err := storeKeychainCmd(username).Run(); err != nil {
+		return fmt.Errorf("запись пароля в Keychain (попробуйте вручную: security add-generic-password -a %s -s mailcat -U -w): %w", username, err)
+	}
+	return nil
+}
+
+// storeKeychainCmd собирает команду записи пароля (отдельно — для теста).
+// Терминал наследуется: ввод пароля делает сама macOS, а не приложение.
+func storeKeychainCmd(username string) *exec.Cmd {
+	cmd := exec.Command("security", "add-generic-password", "-a", username, "-s", "mailcat", "-U", "-w") // #nosec G204 -- бинарник фиксирован, shell не используется
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd
+}
+
 // keychainCmd собирает команду чтения пароля (отдельно — для теста).
 func keychainCmd() *exec.Cmd {
 	return exec.Command("security", "find-generic-password", "-s", "mailcat", "-w")

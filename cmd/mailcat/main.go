@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
-	"os/exec"
 
 	"mailcat/internal/config"
 	"mailcat/internal/ews"
@@ -33,7 +32,9 @@ func mainRuntime() runtime {
 	return runtime{
 		keychainPassword: platform.KeychainPassword,
 		newUI: func(cfg *config.Config, c *ews.Client, log *slog.Logger) error {
-			return ui.New(cfg, c, log, ui.WithConfigPath(config.DefaultPath())).Run()
+			return ui.New(cfg, c, log,
+				ui.WithConfigPath(config.DefaultPath()),
+				ui.WithSetupHooks(setupHooks(log))).Run()
 		},
 		findFolders: func(ctx context.Context, c *ews.Client) ([]ews.Folder, error) {
 			return c.FindFolders(ctx)
@@ -52,7 +53,8 @@ func setupHooks(log *slog.Logger) ui.SetupHooks {
 			code := runDoctor(&buf, c, realDoctorDeps(log))
 			return buf.String(), code == 0
 		},
-		Save: func(c *config.Config) error { return config.Save(config.DefaultPath(), c) },
+		Save:          func(c *config.Config) error { return config.Save(config.DefaultPath(), c) },
+		StorePassword: platform.StoreKeychainPassword,
 	}
 }
 
@@ -214,7 +216,7 @@ func runFolders(stdout, stderr io.Writer, cfg *config.Config, rt runtime, log *s
 }
 
 // keychainPasswordFor получает пароль из Keychain; если записи нет —
-// предлагает создать (PLAN.md этап 5): security add-generic-password -w без
+// предлагает создать (PLAN.md этап 5): security add-generic-password -U -w без
 // значения запрашивает пароль скрыто, терминал наследуется.
 func keychainPasswordFor(cfg *config.Config) (string, error) {
 	pass, err := platform.KeychainPassword()
@@ -228,10 +230,8 @@ func keychainPasswordFor(cfg *config.Config) (string, error) {
 	if answer != "y" && answer != "Y" && answer != "д" && answer != "Д" {
 		return "", err
 	}
-	cmd := exec.Command("security", "add-generic-password", "-a", cfg.Username, "-s", "mailcat", "-w") // #nosec G204 -- бинарник фиксирован, shell не используется
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if addErr := cmd.Run(); addErr != nil {
-		return "", fmt.Errorf("создание записи Keychain (попробуйте вручную: security add-generic-password -a %s -s mailcat -w): %w", cfg.Username, addErr)
+	if addErr := platform.StoreKeychainPassword(cfg.Username); addErr != nil {
+		return "", addErr
 	}
 	return platform.KeychainPassword()
 }

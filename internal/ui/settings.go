@@ -291,14 +291,23 @@ func buildSettingsForm(cfg *config.Config, fields []settingField, title string, 
 			}
 		}
 	}
+	if onEsc != nil {
+		// Esc на кнопках формы: без cancel tview переводит фокус на первое
+		// поле, а окно должно закрываться (N-6: кнопки появились).
+		form.SetCancelFunc(onEsc)
+	}
 	return form
 }
 
-// newSettingsForm собирает форму окна настроек: все поля settingFields.
+// newSettingsForm собирает форму окна настроек: все поля settingFields и две
+// кнопки N-6 — пароль (Keychain) и проверка подключения.
 func (a *App) newSettingsForm() *tview.Form {
 	a.settingsFields = settingFields()
-	return buildSettingsForm(a.cfg, a.settingsFields,
+	form := buildSettingsForm(a.cfg, a.settingsFields,
 		" Настройки (Ctrl+P или Esc — закрыть) ", a.applySetting, a.closeSettings)
+	form.AddButton("Обновить пароль", a.updatePassword).
+		AddButton("Проверить подключение", a.checkConnection)
+	return form
 }
 
 // openSettings открывает страницу настроек, запомнив экран и фокус для
@@ -324,6 +333,7 @@ func (a *App) closeSettings() {
 	if front, _ := a.pages.GetFrontPage(); front != pageSettings {
 		return
 	}
+	a.pages.RemovePage(pageReport) // отчёт мог остаться, если его не закрыли
 	a.pages.RemovePage(pageSettings)
 	if a.settingsReturnPage != "" {
 		a.pages.SwitchToPage(a.settingsReturnPage)
@@ -450,6 +460,126 @@ func (a *App) restoreSetting(idx int, val string) {
 			}
 		}
 	}
+}
+
+// settingsConnectionConfig — копия конфига с текстами полей «Подключение»:
+// проверка и пароль идут по введённым значениям, даже если Enter/Tab ещё не
+// применили правку (остальные поля применяются сразу).
+func (a *App) settingsConnectionConfig() (*config.Config, error) {
+	cfg := *a.cfg
+	if a.settingsForm == nil {
+		return &cfg, nil
+	}
+	for i := range a.settingsFields {
+		f := &a.settingsFields[i]
+		if f.section != setupSection {
+			continue
+		}
+		item, ok := a.settingsForm.GetFormItem(i).(*tview.InputField)
+		if !ok {
+			continue
+		}
+		if err := f.set(&cfg, item.GetText()); err != nil {
+			return nil, err
+		}
+	}
+	return &cfg, nil
+}
+
+// updatePassword («Обновить пароль», N-6): macOS спрашивает пароль скрыто на
+// унаследованном терминале внутри Suspend; приложение видит только логин
+// (SECURITY.md §2). WHY: Suspend обязателен — tview держит терминал в
+// raw-режиме, и запрос пароля в нём не сработает. Not to do: поле пароля в
+// форме или аргумент команды — пароль через приложение не проходит.
+func (a *App) updatePassword() {
+	if a.hooks.StorePassword == nil {
+		a.showSettingsError(fmt.Errorf("обновление пароля недоступно"))
+		return
+	}
+	cfg, err := a.settingsConnectionConfig()
+	if err != nil {
+		a.showSettingsError(err)
+		return
+	}
+	if cfg.Username == "" {
+		a.showSettingsError(fmt.Errorf("логин не заполнен"))
+		return
+	}
+	var storeErr error
+	a.suspend(func() { storeErr = a.hooks.StorePassword(cfg.Username) })
+	if storeErr != nil {
+		a.showSettingsError(storeErr)
+		return
+	}
+	a.flashStatus("Пароль обновлён — применится после перезапуска")
+}
+
+// checkConnection («Проверить подключение», N-6): отчёт doctor по значениям
+// формы. Suspend, как в первичной настройке: doctor читает Keychain и при
+// отсутствии записи спрашивает пароль в терминале. Отчёт показывается уже
+// после Resume отдельной страницей — на время проверки экран сворачивается.
+func (a *App) checkConnection() {
+	if a.hooks.Check == nil {
+		a.showSettingsError(fmt.Errorf("проверка подключения недоступна"))
+		return
+	}
+	cfg, err := a.settingsConnectionConfig()
+	if err != nil {
+		a.showSettingsError(err)
+		return
+	}
+	if err := cfg.Validate(); err != nil {
+		a.showSettingsError(err)
+		return
+	}
+	var report string
+	var ok bool
+	a.suspend(func() { report, ok = a.hooks.Check(cfg) })
+	a.showDoctorReport(report, ok)
+}
+
+// showDoctorReport открывает отчёт «Проверить подключение» (N-6) страницей
+// поверх настроек, как showLinks: Esc и Ctrl+P возвращают к форме. Цвета —
+// при создании: окна на лету не перекрашиваются при смене темы (инвариант).
+// Отчёт — наш текст с серверными ошибками: Sanitize; style-теги TextView не
+// разбирает (SetDynamicColors выключен), поэтому Escape не нужен.
+func (a *App) showDoctorReport(report string, ok bool) {
+	a.pages.RemovePage(pageReport)
+	title := " Проверка подключения — есть ошибки (Esc — назад) "
+	if ok {
+		title = " Проверка подключения — успешно (Esc — назад) "
+	}
+	view := tview.NewTextView().
+		SetScrollable(true).
+		SetWrap(true)
+	view.SetBackgroundColor(colorPanelBg)
+	view.SetTextColor(colorTextPrimary)
+	view.SetBorder(true).
+		SetTitle(title).
+		SetBorderColor(colorFocusBorder)
+	view.SetText(security.Sanitize(report))
+	view.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyEsc {
+			a.closeDoctorReport()
+			return nil
+		}
+		return event
+	})
+	a.pages.AddPage(pageReport, view, true, true)
+	a.tapp.SetFocus(view)
+	a.showHint()
+}
+
+// closeDoctorReport возвращает с отчёта к форме настроек.
+func (a *App) closeDoctorReport() {
+	if front, _ := a.pages.GetFrontPage(); front != pageReport {
+		return
+	}
+	a.pages.RemovePage(pageReport)
+	if a.settingsForm != nil {
+		a.tapp.SetFocus(a.settingsForm)
+	}
+	a.showHint()
 }
 
 // showSettingsError — ошибка применения в строке сообщений красным, без пробы
