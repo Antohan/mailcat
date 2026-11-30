@@ -31,7 +31,7 @@ func mainRuntime() runtime {
 	return runtime{
 		keychainPassword: platform.KeychainPassword,
 		newUI: func(cfg *config.Config, c *ews.Client, log *slog.Logger) error {
-			return ui.New(cfg, c, log).Run()
+			return ui.New(cfg, c, log, ui.WithConfigPath(config.DefaultPath())).Run()
 		},
 		findFolders: func(ctx context.Context, c *ews.Client) ([]ews.Folder, error) {
 			return c.FindFolders(ctx)

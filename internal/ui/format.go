@@ -363,6 +363,10 @@ const headerRuleWidth = 32
 // (layoutDetails в app.go).
 const readWidth = 90
 
+// settingsWidth — ширина колонки окна настроек (N-2): уже терминала — вся
+// ширина минус поля, как у колонки чтения.
+const settingsWidth = 80
+
 // mutedText красит статический текст интерфейса (не из EWS — escape не нужен)
 // в textSecondary. Заглушки и линия-разделитель письма (RD-2/RD-5):
 // линия — textSecondary, не hairline.

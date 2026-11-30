@@ -33,6 +33,7 @@ const (
 	pageLinks       = "links"
 	pageAttachments = "attachments"
 	pageConfirm     = "confirm"
+	pageSettings    = "settings"
 
 	// errStatusTTL — сколько висит ошибка в статус-баре до автоочистки
 	// (UI-7): хватает прочитать текст, статус-бар не «залипает».
@@ -55,31 +56,45 @@ type hintSeg struct {
 var (
 	// V-17: «←/→ панели» — стрелки переключают панели; сегмент opt: на 100
 	// колонках подсказка иначе не влезает и обрезала бы «q».
-	hintMail = []hintSeg{{"↑↓", "выбор", false}, {"Enter", "читать", false}, {"u", "обновить", false}, {"v", "вложения", false}, {"g", "ссылки", false}, {"←/→", "панели", true}, {"d", "удалить", true}, {"m", "прочитано", true}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintMail = withSettingsHint([]hintSeg{{"↑↓", "выбор", false}, {"Enter", "читать", false}, {"u", "обновить", false}, {"v", "вложения", false}, {"g", "ссылки", false}, {"←/→", "панели", true}, {"d", "удалить", true}, {"m", "прочитано", true}, {"1/2", "экран", false}, {"q", "выход", false}})
 	// V-24: у панели папок свой набор — из папок можно только → в письма,
 	// v/g там не работают. Все сегменты обязательные: набор укладывается в
 	// 100 колонок без opt (проверяет тест), иначе терялась бы «q».
-	hintFolders = []hintSeg{{"↑↓", "выбор", false}, {"Enter", "открыть", false}, {"→", "панели", false}, {"u", "обновить", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintFolders = withSettingsHint([]hintSeg{{"↑↓", "выбор", false}, {"Enter", "открыть", false}, {"→", "панели", false}, {"u", "обновить", false}, {"1/2", "экран", false}, {"q", "выход", false}})
 	// V-35: у календаря два набора — по фокусу (сетка/повестка), как у почты.
 	// V-47: «t сегодня» — opt: на 100 колонках влезает, уже — снимает formatHintFit.
-	hintCalendarGrid   = []hintSeg{{"←→↑↓", "день", false}, {"n/p", "месяц", false}, {"t", "сегодня", true}, {"Enter", "повестка", false}, {"1/2", "экран", false}, {"q", "выход", false}}
-	hintCalendarAgenda = []hintSeg{{"↑↓", "встреча", false}, {"Enter", "детали", false}, {"Esc", "к сетке", false}, {"g", "ссылки", false}, {"t", "сегодня", true}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintCalendarGrid   = withSettingsHint([]hintSeg{{"←→↑↓", "день", false}, {"n/p", "месяц", false}, {"t", "сегодня", true}, {"Enter", "повестка", false}, {"1/2", "экран", false}, {"q", "выход", false}})
+	hintCalendarAgenda = withSettingsHint([]hintSeg{{"↑↓", "встреча", false}, {"Enter", "детали", false}, {"Esc", "к сетке", false}, {"g", "ссылки", false}, {"t", "сегодня", true}, {"1/2", "экран", false}, {"q", "выход", false}})
 	// UI-2: панель «Сегодня» — только работающие на ней клавиши (u здесь нет:
 	// обновление дня — из списка писем).
-	hintMeetings = []hintSeg{{"↑↓", "встреча", false}, {"Enter", "детали", false}, {"Esc", "к письмам", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
-	hintDetails  = []hintSeg{{"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintMeetings = withSettingsHint([]hintSeg{{"↑↓", "встреча", false}, {"Enter", "детали", false}, {"Esc", "к письмам", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}})
+	hintDetails  = withSettingsHint([]hintSeg{{"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"1/2", "экран", false}, {"q", "выход", false}})
 	// V-15: панель чтения — стрелки листают тело, v/g работают без ухода
 	// на отдельную страницу.
-	hintReading = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"d", "удалить", true}, {"m", "прочитано", true}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintReading = withSettingsHint([]hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к списку", false}, {"g", "ссылки", false}, {"v", "вложения", false}, {"d", "удалить", true}, {"m", "прочитано", true}, {"1/2", "экран", false}, {"q", "выход", false}})
 	// UI-3: у экрана встречи (только из календаря) возврат — к повестке.
-	hintEvent = []hintSeg{{"Esc", "к календарю", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
+	hintEvent = withSettingsHint([]hintSeg{{"Esc", "к календарю", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}})
 	// UI-5: встреча из «Сегодня» читается в панели просмотра — набор без
 	// клавиш письма (v/m/d на встрече не действуют).
-	hintReadingEvent = []hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к встречам", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}}
-	hintLinks        = []hintSeg{{"Enter", "открыть", false}, {"Esc", "назад", false}}
-	hintAttachments  = []hintSeg{{"s", "сохранить", false}, {"o", "открыть", false}, {"Esc", "назад", false}}
-	hintConfirm      = []hintSeg{{"←→", "выбор", false}, {"Enter", "подтвердить", false}}
+	hintReadingEvent = withSettingsHint([]hintSeg{{"↑↓", "прокрутка", false}, {"Esc", "к встречам", false}, {"g", "ссылки", false}, {"1/2", "экран", false}, {"q", "выход", false}})
+	hintLinks        = withSettingsHint([]hintSeg{{"Enter", "открыть", false}, {"Esc", "назад", false}})
+	hintAttachments  = withSettingsHint([]hintSeg{{"s", "сохранить", false}, {"o", "открыть", false}, {"Esc", "назад", false}})
+	hintConfirm      = withSettingsHint([]hintSeg{{"←→", "выбор", false}, {"Enter", "подтвердить", false}})
+	// N-2: на самой странице настроек — только её клавиши.
+	hintSettings = []hintSeg{{"Enter/Tab", "применить", false}, {"Esc", "закрыть", false}}
 )
+
+// settingsHintSeg — необязательный сегмент «Ctrl+P настройки»: на экране
+// почты он не влезает даже при 132 колонках (строку заняли d и m), поэтому
+// клавиша продублирована одноразовым сообщением (endLoad → flashStatus).
+// Сегмент последний: formatHintFit снимает его первым.
+var settingsHintSeg = hintSeg{"Ctrl+P", "настройки", true}
+
+// withSettingsHint добавляет необязательный сегмент настроек во все наборы
+// подсказок (N-2).
+func withSettingsHint(segs []hintSeg) []hintSeg {
+	return append(segs, settingsHintSeg)
+}
 
 // bordered — панель почты/календаря с рамкой (UI-6): у Box нет геттера цвета
 // рамки, поэтому цвет задаётся заново перед каждой отрисовкой.
@@ -129,6 +144,29 @@ type App struct {
 	client *ews.Client
 	log    *slog.Logger
 
+	// N-2: путь конфига и запись — через опцию New (internal/ui не импортирует
+	// cmd); saveCfg подменяется в тестах для проверки отката при сбое диска.
+	cfgPath string
+	saveCfg func(string, *config.Config) error
+
+	// Окно настроек (N-2): страница, форма и каталог полей живут, пока окно
+	// открыто; settingsReturn* — возврат фокуса/экрана по Esc или Ctrl+P.
+	settingsPage        *tview.Flex
+	settingsForm        *tview.Form
+	settingsFields      []settingField
+	settingsReturnPage  string
+	settingsReturnFocus tview.Primitive
+	settingsWide        bool
+	settingsCol         int
+	settingsLayoutDone  bool
+	// settingsRestoring — restoreSetting меняет виджет; его changed/selected
+	// колбэки не должны запускать повторное применение (рекурсия).
+	settingsRestoring bool
+
+	// startLoadsDone — закончились стартовые загрузки: одноразовая подсказка
+	// «Ctrl+P — настройки» (N-2), ошибку и индикатор она не трогает.
+	startLoadsDone bool
+
 	// Текущее открытое письмо (экран деталей): для модалов g (ссылки)
 	// и v (вложения).
 	currentLinks       []mail.LinkInfo
@@ -176,23 +214,47 @@ type App struct {
 	focusPanels []focusPanel
 }
 
+// Option — необязательные настройки New (N-2): путь конфига и хук записи.
+type Option func(*App)
+
+// WithConfigPath задаёт путь config.toml, который сохраняет окно настроек.
+func WithConfigPath(path string) Option {
+	return func(a *App) {
+		if path != "" {
+			a.cfgPath = path
+		}
+	}
+}
+
+// withSaveConfig подменяет запись конфига (тесты отката при сбое диска).
+func withSaveConfig(save func(string, *config.Config) error) Option {
+	return func(a *App) { a.saveCfg = save }
+}
+
 // New собирает приложение. Пароль уже получен вызывающим (Keychain), клиент
 // EWS готов (один на сессию — ARCHITECTURE.md §3). Логгер (nil — discard)
 // нужен для §9: ошибки osascript логируются, но не прерывают TUI.
-func New(cfg *config.Config, client *ews.Client, log *slog.Logger) *App {
+// Опции (N-2) необязательны: существующие вызовы не меняются; main передаёт
+// путь конфига для записи из окна настроек.
+func New(cfg *config.Config, client *ews.Client, log *slog.Logger, opts ...Option) *App {
 	applyTheme(cfg.UI.Theme) // палитра — до создания виджетов (theme.go)
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{
-		cfg:    cfg,
-		client: client,
-		log:    log,
-		ctx:    ctx,
-		cancel: cancel,
+		cfg:     cfg,
+		client:  client,
+		log:     log,
+		cfgPath: config.DefaultPath(),
+		saveCfg: config.Save,
+		ctx:     ctx,
+		cancel:  cancel,
 
 		probeBase: 5 * time.Second,
+	}
+	for _, opt := range opts {
+		opt(a)
 	}
 	if client != nil {
 		a.probeConn = func(ctx context.Context) error {
@@ -461,10 +523,27 @@ func (a *App) startWatcher() {
 
 // globalKeys обрабатывает клавиши, действующие на любом экране.
 func (a *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
-	switch event.Key() {
-	case tcell.KeyCtrlC:
+	if event.Key() == tcell.KeyCtrlC {
 		a.tapp.Stop()
 		return nil
+	}
+	front, _ := a.pages.GetFrontPage()
+	// N-2: Ctrl+P открывает и закрывает настройки с любого экрана.
+	if event.Key() == tcell.KeyCtrlP {
+		if front == pageSettings {
+			a.closeSettings()
+		} else {
+			a.openSettings()
+		}
+		return nil
+	}
+	// Пока окно настроек открыто, глобальные 1/2/q не действуют — иначе их
+	// не ввести в поле (инвариант плана). Проверка — по верхней странице,
+	// не по фокусу виджета.
+	if front == pageSettings {
+		return event
+	}
+	switch event.Key() {
 	case tcell.KeyRune:
 		switch event.Rune() {
 		case '1':
@@ -625,6 +704,18 @@ func (a *App) endLoad(id int) {
 		a.setStatus(label)
 		return
 	}
+	// N-2: стартовые загрузки закончились — один раз за сессию напоминаем
+	// про Ctrl+P. Ошибку и «Сохранено» не трогает: их гасит свой таймер.
+	if !a.startLoadsDone {
+		a.startLoadsDone = true
+		if !a.errorShown {
+			a.flashStatus("Ctrl+P — настройки")
+			return
+		}
+	}
+	if a.errorShown {
+		return
+	}
 	a.setStatus("")
 }
 
@@ -754,6 +845,8 @@ func (a *App) pageHintSegs() []hintSeg {
 		return hintAttachments
 	case pageConfirm:
 		return hintConfirm
+	case pageSettings:
+		return hintSettings
 	default:
 		// UI-2: панель встреч — свой набор (↑↓/Esc/1/2/q).
 		if a.tapp.GetFocus() == a.mail.meetings {
@@ -885,6 +978,7 @@ func (a *App) paintFocusFrames(screen tcell.Screen) bool {
 	if screen != nil {
 		if w, h := screen.Size(); w > 0 {
 			a.layoutDetails(w)
+			a.layoutSettings(w)      // N-2: колонка настроек — рядом с чтением
 			a.mail.layoutMeetings(h) // UI-2/V-56: свёрнутая панель «Сегодня»
 		}
 	}

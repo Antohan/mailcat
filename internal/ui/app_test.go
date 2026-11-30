@@ -147,9 +147,9 @@ func TestFormatHintFit(t *testing.T) {
 		t.Errorf("полная ширина: подсказка урезана")
 	}
 	narrow := formatHintFit(hintMail, fullW-1)
-	// Последний opt-сегмент — «m прочитано» (W-3): он снимается первым.
-	if strings.Contains(narrow, "прочитано") {
-		t.Errorf("узкий экран: необязательный сегмент не снят: %q", narrow)
+	// Последний opt-сегмент — «Ctrl+P настройки» (N-2): он снимается первым.
+	if strings.Contains(narrow, "настройки") {
+		t.Errorf("узкий экран: необязательный сегмент настроек не снят: %q", narrow)
 	}
 	if tview.TaggedStringWidth(narrow) > fullW-1 {
 		t.Errorf("узкий экран: подсказка всё ещё шире (%d > %d)",
@@ -207,6 +207,9 @@ func TestErrorAutoClear(t *testing.T) {
 // не затирают; последняя endLoad гасит строку сообщений, подсказки остаются.
 func TestLoadIndicator(t *testing.T) {
 	a := newTestApp(t)
+	// N-2: одноразовая подсказка Ctrl+P проверяется отдельно; здесь — обычное
+	// гашение после последней загрузки.
+	a.startLoadsDone = true
 	id := a.beginLoad("Загрузка писем…")
 	if text := a.status.GetText(false); text != spinnerFrames[0:3]+" Загрузка писем…" {
 		t.Fatalf("индикатор не показан: %q", text)
@@ -326,18 +329,20 @@ func TestCycleFocusUpdatesHint(t *testing.T) {
 	}
 }
 
-// TestFoldersHint (V-24): фокус на папках даёт набор панели папок, и он
-// укладывается в 100 колонок без opt-сегментов.
+// TestFoldersHint (V-24): фокус на папках даёт набор панели папок, и его
+// обязательные сегменты укладываются в 100 колонок (N-2: последний сегмент —
+// необязательный «Ctrl+P настройки»).
 func TestFoldersHint(t *testing.T) {
 	a := newTestApp(t)
 	a.tapp.SetFocus(a.mail.folders)
 	if got := formatHint(a.pageHintSegs()); got != formatHint(hintFolders) {
 		t.Errorf("подсказки фокуса на папках: %q", got)
 	}
-	if w := tview.TaggedStringWidth(formatHint(hintFolders)); w > 100 {
+	mandatory := hintFolders[:len(hintFolders)-1]
+	if w := tview.TaggedStringWidth(formatHint(mandatory)); w > 100 {
 		t.Errorf("подсказки папок шире 100 колонок: %d", w)
 	}
-	for _, s := range hintFolders {
+	for _, s := range mandatory {
 		if s.opt {
 			t.Errorf("сегмент %q помечен opt — на 100 колонках обязательная клавиша пропадёт", s.key)
 		}

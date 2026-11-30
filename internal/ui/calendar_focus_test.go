@@ -82,13 +82,15 @@ func TestCalendarHintsFit(t *testing.T) {
 		"сетка":    hintCalendarGrid,
 		"повестка": hintCalendarAgenda,
 	} {
-		full := formatHint(segs)
-		if w := tview.TaggedStringWidth(full); w > 100 {
+		// На 100 колонках снимается только последний opt-сегмент
+		// «Ctrl+P настройки» (N-2); «t сегодня» — обязательный на этом
+		// наборе и остаётся.
+		want := formatHint(segs[:len(segs)-1])
+		if w := tview.TaggedStringWidth(want); w > 100 {
 			t.Errorf("подсказки (%s) шире 100 колонок: %d", name, w)
 		}
-		// На 100 колонках formatHintFit не должен ронять ни одного сегмента.
-		if got := formatHintFit(segs, 100); got != full {
-			t.Errorf("на 100 колонках снят сегмент (%s): %q", name, got)
+		if got := formatHintFit(segs, 100); got != want {
+			t.Errorf("на 100 колонках снят лишний сегмент (%s): %q", name, got)
 		}
 	}
 }
