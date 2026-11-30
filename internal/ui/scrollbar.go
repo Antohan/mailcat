@@ -46,11 +46,14 @@ type scrollbar struct {
 
 func newScrollbar() *scrollbar {
 	sb := &scrollbar{Box: tview.NewBox()}
-	// WHY: фон колонки — поверхность панели: при пустой полосе не остаётся
-	// полосы терминального цвета (та же причина, что у panelHeader, V-16).
-	sb.SetBackgroundColor(colorPanelBg)
+	sb.style()
 	return sb
 }
+
+// style — фон колонки из текущей темы: при пустой полосе не остаётся полосы
+// терминального цвета (та же причина, что у panelHeader, V-16). Вызывается
+// при создании и из restyle (N-4).
+func (sb *scrollbar) style() { sb.SetBackgroundColor(colorPanelBg) }
 
 // Draw рисует жёлоб «│» hairline и бегунок «█» secondary; рамку не рисует.
 func (sb *scrollbar) Draw(screen tcell.Screen) {

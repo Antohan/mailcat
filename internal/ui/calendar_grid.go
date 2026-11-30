@@ -34,9 +34,13 @@ type monthGrid struct {
 
 func newMonthGrid() *monthGrid {
 	g := &monthGrid{Box: tview.NewBox()}
-	g.SetBackgroundColor(colorPanelBg)
+	g.style()
 	return g
 }
+
+// style — поверхность сетки из текущей темы (N-4); остальные цвета Draw
+// берёт из ролей при каждой отрисовке.
+func (g *monthGrid) style() { g.SetBackgroundColor(colorPanelBg) }
 
 // SetCells раскладывает новую сетку; weeks — ISO-номера недель её строк,
 // today — число месяца для маркера «сегодня» (0 — месяц не текущий).

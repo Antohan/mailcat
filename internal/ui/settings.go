@@ -196,22 +196,43 @@ func settingFields() []settingField {
 	}
 }
 
-// newSettingsForm собирает форму: поля из settingFields и обработчики
-// применения. Цвета — роли theme.go, при создании (форма живёт один показ).
+// styleSettingsForm красит форму под текущую тему (N-4): вызывается при
+// создании и из App.restyle, если окно открыто во время смены темы.
 // WHY: tview по умолчанию заливает поля и кнопки ContrastBackgroundColor
 // (акцентом) — как модал подтверждения до UI-4. Поля — на поверхности окна,
 // акцент остаётся у выбранной кнопки.
 // Не делать: менять глобальный ContrastBackgroundColor — он держит пару
 // «текст выделения» в theme_test.go.
+func styleSettingsForm(form *tview.Form) {
+	form.SetFieldStyle(tcell.StyleDefault.Foreground(colorTextPrimary).Background(colorPanelBg)).
+		SetButtonStyle(tcell.StyleDefault.Foreground(colorTextPrimary).Background(colorButtonBg)).
+		SetButtonActivatedStyle(tcell.StyleDefault.Foreground(colorOnAccent).Background(colorAccent)).
+		SetLabelColor(colorTextSecondary)
+	form.SetBackgroundColor(colorPanelBg)
+	form.SetBorderColor(colorFocusBorder)
+	form.SetTitleColor(tview.Styles.TitleColor)
+}
+
+// styleSettingsForm перекрашивает открытое окно настроек; спейсеры колонки
+// получат новый фон при ближайшей отрисовке (layoutSettings пересоберёт их).
+func (a *App) styleSettingsForm() {
+	if a.settingsForm == nil {
+		return
+	}
+	styleSettingsForm(a.settingsForm)
+	if a.settingsPage != nil {
+		a.settingsLayoutDone = false
+	}
+}
+
+// newSettingsForm собирает форму: поля из settingFields и обработчики
+// применения. Цвета — роли theme.go: при создании и при живой смене темы.
 func (a *App) newSettingsForm() *tview.Form {
 	a.settingsFields = settingFields()
 	form := tview.NewForm().
-		SetItemPadding(0). // N-2: 17 полей должны влезть в 22 строки терминала
-		SetFieldStyle(tcell.StyleDefault.Foreground(colorTextPrimary).Background(colorPanelBg)).
-		SetButtonStyle(tcell.StyleDefault.Foreground(colorTextPrimary).Background(colorButtonBg)).
-		SetButtonActivatedStyle(tcell.StyleDefault.Foreground(colorOnAccent).Background(colorAccent))
+		SetItemPadding(0) // N-2: 17 полей должны влезть в 22 строки терминала
+	styleSettingsForm(form)
 	form.SetBorder(true).
-		SetBorderColor(colorFocusBorder).
 		SetTitle(" Настройки (Ctrl+P или Esc — закрыть) ")
 	form.SetBorderPadding(0, 0, 1, 1) // 17 полей влезают в 22 строки терминала
 
@@ -380,6 +401,9 @@ func (a *App) applySetting(idx int, raw string) {
 // flashStatus; тему перекрашивает отдельный restyle (N-4).
 func (a *App) applyLiveSetting(f *settingField) {
 	switch {
+	case f.title == "тема":
+		// N-4: перекраска работающего интерфейса — restyle (app.go).
+		a.restyle()
 	case f.title == "писем на странице":
 		a.mail.setPageSize(a.cfg.PageSize)
 	case f.title == "скрытые папки":

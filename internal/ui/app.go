@@ -128,6 +128,11 @@ type App struct {
 	topLeft *tview.TextView
 	detail  *tview.TextView // экран деталей письма (страница pageDetails)
 	event   *tview.TextView // экран деталей встречи (страница pageEvent)
+	// eventData/eventBody/eventShown — последняя показанная встреча: restyle
+	// (N-4) пересобирает её текст с hex-тегами новой темы.
+	eventData  mail.Event
+	eventBody  mail.EventBody
+	eventShown bool
 	// UI-5: возврат с экрана встречи (из календаря) — колбэком (инвариант
 	// плана); экран из почтовой панели больше не открывается.
 	eventBack func()
@@ -411,6 +416,7 @@ func New(cfg *config.Config, client *ews.Client, log *slog.Logger, opts ...Optio
 	a.tapp.SetRoot(root, true).EnableMouse(true)
 	a.tapp.SetInputCapture(a.globalKeys)
 	a.tapp.SetMouseCapture(a.foldersMouse)
+	a.styleChrome()
 	return a
 }
 
@@ -475,6 +481,50 @@ func (a *App) updateTopBar() {
 		left += mutedText(" · ") + tview.Escape(security.Sanitize(name))
 	}
 	a.topLeft.SetText(left)
+}
+
+// styleChrome — фоновые поверхности строк каркаса (верхний бар, сообщения,
+// подсказки, полноэкранные карточки): tview запомнил цвет при создании (N-4).
+func (a *App) styleChrome() {
+	a.topLeft.SetBackgroundColor(colorPanelBg)
+	a.topLeft.SetTextColor(colorTextPrimary)
+	a.status.SetBackgroundColor(colorPanelBg)
+	a.hint.SetBackgroundColor(colorPanelBg)
+	a.hint.SetTextColor(colorTextSecondary)
+	a.detail.SetBackgroundColor(colorPanelBg)
+	a.detail.SetTextColor(colorTextPrimary)
+	a.detail.SetBorderColor(tview.Styles.BorderColor)
+	a.event.SetBackgroundColor(colorPanelBg)
+	a.event.SetTextColor(colorTextPrimary)
+	a.event.SetBorderColor(tview.Styles.BorderColor)
+}
+
+// restyle перекрашивает работающее приложение после смены темы в настройках
+// (N-4). Почему не пересоздание App: пересоздание потеряло бы фокус,
+// выделение, прокрутку и открытые панели — меняется только цвет.
+// Не делать: полагаться на applyStyles — он не трогает цвета, запомненные
+// виджетами при создании, и текст с hex-тегами.
+func (a *App) restyle() {
+	applyTheme(a.cfg.UI.Theme)
+	a.styleChrome()
+	if a.errorShown {
+		a.status.SetTextColor(colorError)
+	} else {
+		a.status.SetTextColor(tview.Styles.PrimaryTextColor)
+	}
+	a.mail.restyle()
+	a.calendar.restyle()
+	a.styleSettingsForm()
+	if a.eventShown {
+		off, _ := a.event.GetScrollOffset()
+		text, links := eventRender(a.eventData, a.eventBody)
+		a.currentLinks = links
+		a.currentAttachments = nil
+		a.event.SetText(text)
+		a.event.ScrollTo(off, 0)
+	}
+	a.updateTopBar()
+	a.showHint()
 }
 
 // prepareAttachmentDirs создаёт каталоги вложений при старте (T-1): ошибка
@@ -683,6 +733,7 @@ func eventRender(ev mail.Event, body mail.EventBody) (string, []mail.LinkInfo) {
 // showEventDetails выводит детали встречи, ссылки — в модал g.
 func (a *App) showEventDetails(ev mail.Event, body mail.EventBody) {
 	text, links := eventRender(ev, body)
+	a.eventData, a.eventBody, a.eventShown = ev, body, true
 	a.currentLinks = links
 	a.currentAttachments = nil
 	a.event.SetText(text)

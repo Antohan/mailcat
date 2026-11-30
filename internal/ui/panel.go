@@ -23,13 +23,15 @@ type panelHeader struct {
 
 func newPanelHeader(title string) *panelHeader {
 	h := &panelHeader{Box: tview.NewBox()}
-	// WHY: фон заголовка берём из темы явно — tview запомнил глобальный фон
-	// при создании Box, а тёмная тема задаёт свой цвет поверхности.
-	// Не делать: оставлять фон по умолчанию — в тёмной теме строка выпадает.
-	h.SetBackgroundColor(colorPanelBg)
+	h.style()
 	h.SetTitle(title)
 	return h
 }
+
+// style берёт фон из текущей темы: tview запоминает глобальный фон при
+// создании Box, поэтому смена темы (N-4) должна перекрасить его явно.
+// Не делать: оставлять фон по умолчанию — в тёмной теме строка выпадает.
+func (h *panelHeader) style() { h.SetBackgroundColor(colorPanelBg) }
 
 // headerGap — зазор между текстом заголовка и линией (П.4а): линия не
 // прилипает ни к левой подписи, ни к правому счётчику.

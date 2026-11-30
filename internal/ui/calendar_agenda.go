@@ -57,9 +57,12 @@ func (l *agendaList) SetCompact(compact bool) { l.compact = compact; l.rows = ni
 
 func newAgendaList() *agendaList {
 	l := &agendaList{Box: tview.NewBox(), sel: -1}
-	l.SetBackgroundColor(colorPanelBg)
+	l.style()
 	return l
 }
+
+// style — поверхность повестки из текущей темы (N-4).
+func (l *agendaList) style() { l.SetBackgroundColor(colorPanelBg) }
 
 // SetItems задаёт события дня (строки каждого) и выбранное. Прокрутка не
 // сбрасывается: смена выбора пересобирает те же строки, а на новый день

@@ -198,6 +198,28 @@ func newCalendarScreen(a *App) *calendarScreen {
 	return s
 }
 
+// style применяет роли темы к постоянным виджетам календаря (N-4): сетка,
+// повестка, полоса прокрутки, шапки и строка «Ближайшее».
+func (s *calendarScreen) style() {
+	s.grid.style()
+	s.agenda.style()
+	s.agendaBar.style()
+	s.gridHeader.style()
+	s.agendaHeader.style()
+	s.gridFooter.style()
+}
+
+// restyle перекрашивает календарь после смены темы, не сбрасывая выбор дня и
+// прокрутку: render() выбирал бы сегодня/1-е и двигал повестку. Стили сетки
+// Draw считает из ролей сам — пересобираются только сегменты с hex-тегами.
+func (s *calendarScreen) restyle() {
+	s.style()
+	s.gridFooter.SetSegments(nearestLine(s.events, agendaNow()))
+	if sel := s.agenda.Selected(); sel >= 0 {
+		s.restyleAgenda(sel)
+	}
+}
+
 // cycleFocus перебирает панели календаря (Tab). Панелей две, поэтому
 // Shift-Tab (как и Tab) ведёт в соседнюю: сетка ↔ повестка.
 func (s *calendarScreen) cycleFocus() {
@@ -440,9 +462,12 @@ type calendarFooter struct {
 
 func newCalendarFooter() *calendarFooter {
 	f := &calendarFooter{Box: tview.NewBox()}
-	f.SetBackgroundColor(colorPanelBg)
+	f.style()
 	return f
 }
+
+// style — фон строки «Ближайшее» из текущей темы (N-4).
+func (f *calendarFooter) style() { f.SetBackgroundColor(colorPanelBg) }
 
 // SetSegments задаёт текст строки; пересобирает его render при загрузке месяца.
 func (f *calendarFooter) SetSegments(segs []agendaSeg) { f.segs = segs }

@@ -119,6 +119,10 @@ type mailScreen struct {
 	// connLabel/connColor — состояние связи для connText: пишет setConn.
 	connLabel string
 	connColor tcell.Color
+	// connOK/connLive — состояние связи без цвета (N-4): при смене темы
+	// connColor пересчитывается из ролей, а не остаётся цветом прежней темы.
+	connOK   bool
+	connLive bool
 	// WHY: поколение выбора папки — ответ, пришедший после переключения,
 	// относится к прежней папке и не должен стирать уже загруженный список.
 	// Не делать: сравнивать имя папки вместо поколения — при возврате A→B→A
@@ -135,6 +139,11 @@ type mailScreen struct {
 	// readingEvent — в панели просмотра встреча из «Сегодня» (UI-5): Esc
 	// возвращает на панель встреч, клавиши письма v/m/d не работают.
 	readingEvent bool
+	// readingMsg/readingEv/readingBody — данные последнего показа в панели
+	// чтения: restyle (N-4) пересобирает текст с hex-тегами только из них.
+	readingMsg  mail.Message
+	readingEv   mail.Event
+	readingBody mail.EventBody
 	// marking — запрос UpdateItem в полёте: повторное нажатие m игнорируется.
 	marking bool
 	// deleting — запрос DeleteItem в полёте: повторное нажатие d (в том числе
@@ -162,10 +171,7 @@ func newMailScreen(a *App) *mailScreen {
 		ShowSecondaryText(false).
 		// V-17: заливка — на всю строку панели, как в референсе (было — только
 		// по ширине текста, «чип» с рваным правым краем).
-		SetHighlightFullLine(true).
-		SetMainTextColor(colorTextPrimary).
-		SetSelectedBackgroundColor(colorSelectedBg).
-		SetSelectedTextColor(colorSelectedFg)
+		SetHighlightFullLine(true)
 	s.folders.SetBorder(true)
 	// V-26: счётчик непрочитанных прижат к правому краю панели, а длина
 	// строки зависит от её ширины — та известна только при отрисовке.
@@ -181,8 +187,7 @@ func newMailScreen(a *App) *mailScreen {
 	// заливку выбранного пункта пополам (в референсе между текстом и временем
 	// её нет).
 	s.messages = tview.NewTable().
-		SetSelectable(true, false).
-		SetSelectedStyle(tcell.StyleDefault.Background(colorSelectedBg).Foreground(colorSelectedFg))
+		SetSelectable(true, false)
 	s.messages.SetBorder(true)
 	// WHY (V-1): кап ширины колонки 0 обязателен. tview выбрасывает колонки,
 	// не влезающие целиком, — без капа длинная тема выталкивает колонку
@@ -489,7 +494,109 @@ func newMailScreen(a *App) *mailScreen {
 		}
 		return event
 	})
+	s.style()
 	return s
+}
+
+// style применяет роли темы к постоянным виджетам почтового экрана (N-4):
+// tview запоминает цвета при создании, поэтому смена темы красит их заново.
+func (s *mailScreen) style() {
+	s.folders.SetBackgroundColor(colorPanelBg)
+	s.folders.SetMainTextStyle(tcell.StyleDefault.Foreground(colorTextPrimary).Background(colorPanelBg))
+	s.folders.SetSelectedStyle(tcell.StyleDefault.Foreground(colorSelectedFg).Background(colorSelectedBg))
+	s.messages.SetBackgroundColor(colorPanelBg)
+	s.messages.SetSelectedStyle(tcell.StyleDefault.Background(colorSelectedBg).Foreground(colorSelectedFg))
+	s.preview.SetBackgroundColor(colorPanelBg)
+	s.preview.SetTextColor(colorTextPrimary)
+	s.conn.SetBackgroundColor(colorPanelBg)
+	s.conn.SetTextColor(colorTextSecondary)
+	s.msgBar.style()
+	s.previewBar.style()
+	s.messagesHeader.style()
+	s.meetingsHeader.style()
+	s.meetings.style()
+	s.meetingsLine.style()
+}
+
+// restyle перекрашивает почту после смены темы (N-4): виджеты, строки списка,
+// папки и текст панели чтения с hex-тегами. Выбор, прокрутка и открытая
+// панель сохраняются — списки не пересобираются (Select разбудил бы
+// SelectionChanged и сбросил открытое письмо).
+func (s *mailScreen) restyle() {
+	s.style()
+	s.renderFolders()
+	s.restyleRows()
+	if s.connLive {
+		s.connColor, s.connLabel = colorConnected, "Подключено"
+		if !s.connOK {
+			s.connColor, s.connLabel = colorError, "Нет связи"
+		}
+	}
+	s.conn.SetText(s.connText(s.connWidth()))
+	off, _ := s.preview.GetScrollOffset()
+	switch {
+	case s.reading:
+		tail, links := messageView(s.readingMsg)
+		s.preview.SetText(FormatMessageHeader(s.readingMsg) + "\n" + tail)
+		s.previewLinesDirty = true
+		s.app.currentLinks = links
+		s.app.currentAttachments = s.readingMsg.Attachments
+	case s.readingEvent:
+		text, links := eventRender(s.readingEv, s.readingBody)
+		s.preview.SetText(text)
+		s.previewLinesDirty = true
+		s.app.currentLinks = links
+		s.app.currentAttachments = nil
+	default:
+		if s.messages.GetRowCount() > 0 {
+			s.showPreview(s.selRow)
+		} else {
+			s.preview.SetText(mutedText(previewEmptyHint))
+			s.previewLinesDirty = true
+		}
+	}
+	s.preview.ScrollTo(off, 0)
+	s.renderMeetingsItems()
+	s.meetingsLine.SetSegments(collapsedMeetingsLine(len(s.meetingsData), s.meetingsData, agendaNow()))
+}
+
+// restyleRows перекрашивает ячейки списка без пересборки: отправитель —
+// unread/primary, время — read, тема — secondary; разделители и заглушка —
+// secondary; хвост выделенного пункта — снова onAccent/accent. Текст ячеек
+// (hex-тег точки) пересоберёт DrawFunc на ближайшей отрисовке.
+func (s *mailScreen) restyleRows() {
+	first := make(map[int]int, len(s.itemRows))
+	for i, row := range s.itemRows {
+		first[row] = i
+	}
+	for row := 0; row < s.messages.GetRowCount(); row++ {
+		c0 := s.messages.GetCell(row, 0)
+		if c0 == nil {
+			continue
+		}
+		if i, ok := first[row]; ok {
+			if s.items[i].IsRead {
+				c0.SetTextColor(colorTextPrimary).SetAttributes(0)
+			} else {
+				c0.SetTextColor(colorUnread).SetAttributes(tcell.AttrBold)
+			}
+			if c1 := s.messages.GetCell(row, 1); c1 != nil {
+				c1.SetTextColor(colorRead)
+			}
+			continue
+		}
+		if _, ok := first[row-1]; ok {
+			c0.SetTextColor(colorTextSecondary).SetTransparency(true)
+			if c1 := s.messages.GetCell(row, 1); c1 != nil {
+				c1.SetTransparency(true)
+			}
+			continue
+		}
+		c0.SetTextColor(colorTextSecondary)
+	}
+	if s.selRow >= 0 && s.selRow < s.messages.GetRowCount() {
+		s.paintItemTail(s.selRow+1, true)
+	}
 }
 
 // openMeeting — Enter на встрече панели «Сегодня» (UI-5): описание
@@ -512,6 +619,7 @@ func (s *mailScreen) showReadingEvent(ev mail.Event, body mail.EventBody) {
 	text, links := eventRender(ev, body)
 	s.reading = false
 	s.readingEvent = true
+	s.readingEv, s.readingBody = ev, body
 	s.app.currentLinks = links
 	s.app.currentAttachments = nil
 	s.preview.SetText(text)
@@ -582,6 +690,7 @@ func (s *mailScreen) showReading(m mail.Message) {
 	tail, links := messageView(m)
 	s.reading = true
 	s.readingEvent = false
+	s.readingMsg = m
 	s.readingItem = m.MessageSummary
 	s.preview.SetText(FormatMessageHeader(m) + "\n" + tail)
 	s.previewLinesDirty = true
@@ -1100,6 +1209,7 @@ func (s *mailScreen) toggleTech() {
 // прошла, красная при ошибке. Текст на красной — «Нет связи»: «Подключено» с
 // красной точкой врал бы.
 func (s *mailScreen) setConn(ok bool) {
+	s.connOK, s.connLive = ok, true
 	s.connColor, s.connLabel = colorConnected, "Подключено"
 	if !ok {
 		s.connColor, s.connLabel = colorError, "Нет связи"
