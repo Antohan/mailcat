@@ -366,7 +366,29 @@ func (a *App) applySetting(idx int, raw string) {
 	}
 	// Списки и пробелы нормализуются: поле показывает то, что записано.
 	a.restoreSetting(idx, f.get(a.cfg))
+	if f.restart {
+		// N-3: поля подключения и лога читаются только при старте.
+		a.flashStatus("Сохранено — применится после перезапуска")
+		return
+	}
+	a.applyLiveSetting(f)
 	a.flashStatus("Сохранено")
+}
+
+// applyLiveSetting применяет сохранённое поле к работающему клиенту (N-3).
+// Логин и метки [ВНЕШН] читаются при отрисовке — их обновляет перерисовка от
+// flashStatus; тему перекрашивает отдельный restyle (N-4).
+func (a *App) applyLiveSetting(f *settingField) {
+	switch {
+	case f.title == "писем на странице":
+		a.mail.setPageSize(a.cfg.PageSize)
+	case f.title == "скрытые папки":
+		a.mail.applyHiddenFolders(a.cfg.UI.HiddenFolders)
+	case f.title == "домены организации", f.section == "Уведомления":
+		// Домены входят в правила уведомлений: опрос перезапускается целиком
+		// с новой конфигурацией, клиент EWS при этом не пересобирается.
+		a.restartWatcher()
+	}
 }
 
 // restoreSetting возвращает виджету поле значение из конфига (после отката или

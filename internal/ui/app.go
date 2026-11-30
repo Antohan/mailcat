@@ -174,6 +174,11 @@ type App struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+	// N-3: у фонового опроса свой контекст — перезапуск гасит старый цикл
+	// целиком, клиент EWS не пересобирается. watchStart подменяется в тестах,
+	// чтобы проверить перезапуск без сети и горутины.
+	watchCancel context.CancelFunc
+	watchStart  func(context.Context)
 
 	// UI-1: проба связи после ошибки. probeConn подменяется в тестах;
 	// probeBase — пауза до первой попытки (дальше notify.NextBackoff).
@@ -447,7 +452,8 @@ func (a *App) Run() error {
 	}
 	// V-11: часы верхнего бара убраны вместе с датой/временем — тикер не нужен.
 	err := a.tapp.Run()
-	a.cancel() // контекст сессии гасится вместе с TUI
+	a.stopWatcher() // N-3: фон гасится до контекста сессии
+	a.cancel()      // контекст сессии гасится вместе с TUI
 	return err
 }
 
@@ -483,9 +489,12 @@ func (a *App) prepareAttachmentDirs() {
 	a.attTempDir, a.attDirErr = security.TempDir()
 }
 
-// startWatcher поднимает фоновый опрос «Входящих» (этап 6). Ошибки сети —
-// тихий backoff внутри watcher.Run; уведомления — только по правилам.
+// startWatcher поднимает фоновый опрос «Входящих» (этап 6) в своём контексте
+// (N-3): перезапуск гасит старый цикл, не трогая контекст сессии. Ошибки
+// сети — тихий backoff внутри watcher.Run; уведомления — только по правилам.
 func (a *App) startWatcher() {
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.watchCancel = cancel
 	w := &notify.Watcher{
 		Rule:       a.cfg.Notify,
 		OrgDomains: a.cfg.InternalDomains(),
@@ -502,23 +511,45 @@ func (a *App) startWatcher() {
 		},
 	}
 	ps := a.cfg.PageSize
-	go w.Run(a.ctx, time.Duration(a.cfg.Notify.IntervalSec)*time.Second,
-		func() (notify.Page, error) {
-			p, err := a.client.FindDistinguishedMessages(a.ctx, "inbox", ps, 0)
-			return notify.Page{Items: mail.MessageSummaries(p.Items)}, err
-		},
-		func() int {
-			folders, err := a.client.FindFolders(a.ctx)
-			if err != nil {
-				return -1
-			}
-			for _, f := range folders {
-				if f.DisplayName == "Входящие" {
-					return f.UnreadCount
-				}
-			}
+	fetch := func() (notify.Page, error) {
+		p, err := a.client.FindDistinguishedMessages(ctx, "inbox", ps, 0)
+		return notify.Page{Items: mail.MessageSummaries(p.Items)}, err
+	}
+	unread := func() int {
+		folders, err := a.client.FindFolders(ctx)
+		if err != nil {
 			return -1
-		})
+		}
+		for _, f := range folders {
+			if f.DisplayName == "Входящие" {
+				return f.UnreadCount
+			}
+		}
+		return -1
+	}
+	if a.watchStart != nil {
+		a.watchStart(ctx)
+		return
+	}
+	go w.Run(ctx, time.Duration(a.cfg.Notify.IntervalSec)*time.Second, fetch, unread)
+}
+
+// stopWatcher гасит фоновый опрос; повторный вызов безопасен.
+func (a *App) stopWatcher() {
+	if a.watchCancel != nil {
+		a.watchCancel()
+		a.watchCancel = nil
+	}
+}
+
+// restartWatcher перезапускает опрос с текущими правилами (N-3). Первый прогон
+// нового опроса — без уведомлений, как при старте; выключенные уведомления
+// оставляют опрос погашенным.
+func (a *App) restartWatcher() {
+	a.stopWatcher()
+	if a.cfg.Notify.Enabled {
+		a.startWatcher()
+	}
 }
 
 // globalKeys обрабатывает клавиши, действующие на любом экране.

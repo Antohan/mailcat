@@ -93,7 +93,10 @@ type mailScreen struct {
 	restoreRow     int
 	restoreScroll  int
 
-	// Папки панели (UI-1): основной список и техпапки секции «Ещё ▸».
+	// Папки панели (UI-1): полный ответ FindFolder, основной список и
+	// техпапки секции «Ещё ▸». Полный список нужен пересборке при смене
+	// скрытых папок без нового запроса (N-3).
+	foldersAll  []mail.Folder
 	mainFolders []mail.Folder
 	techFolders []mail.Folder
 	techOpen    bool
@@ -152,10 +155,8 @@ type mailScreen struct {
 }
 
 func newMailScreen(a *App) *mailScreen {
-	s := &mailScreen{app: a, pageSize: a.cfg.PageSize, selRow: -1, previewLinesDirty: true}
-	if s.pageSize < 1 || s.pageSize > pageSizeCap {
-		s.pageSize = 50
-	}
+	s := &mailScreen{app: a, selRow: -1, previewLinesDirty: true}
+	s.setPageSize(a.cfg.PageSize)
 
 	s.folders = tview.NewList().
 		ShowSecondaryText(false).
@@ -836,6 +837,23 @@ func messageLinks(m mail.Message) []mail.LinkInfo {
 	return reg.List()
 }
 
+// setPageSize применяет «писем на странице» к следующей загрузке папки (N-3).
+// Значение вне 1..pageSizeCap молча заменяется на 50 — как при старте.
+func (s *mailScreen) setPageSize(n int) {
+	if n < 1 || n > pageSizeCap {
+		n = 50
+	}
+	s.pageSize = n
+}
+
+// applyHiddenFolders пересобирает панель по новому списку скрытых папок (N-3)
+// без нового запроса FindFolder: открытая папка (s.folder) не меняется,
+// курсор возвращает renderFolders по ID.
+func (s *mailScreen) applyHiddenFolders(hidden []string) {
+	s.mainFolders, s.techFolders = SplitFolders(s.foldersAll, hidden)
+	s.renderFolders()
+}
+
 // loadFolders заполняет панель папок (FindFolder от msgfolderroot): основной
 // список + техпапки в секции «Ещё ▸» (UI-1) — и открывает «Входящие»
 // (distinguished inbox — первая страница писем).
@@ -852,8 +870,8 @@ func (s *mailScreen) loadFolders() {
 		}
 		folders := mail.Folders(list)
 		s.app.tapp.QueueUpdateDraw(func() {
-			s.mainFolders, s.techFolders = SplitFolders(folders, s.app.cfg.UI.HiddenFolders)
-			s.renderFolders()
+			s.foldersAll = folders
+			s.applyHiddenFolders(s.app.cfg.UI.HiddenFolders)
 			s.setConn(true)
 			s.app.endLoad(id) // погасит индикатор; selectFolder сменит на «Загрузка писем…»
 			// Стартуем с входящих (distinguished) — отдельным запросом.

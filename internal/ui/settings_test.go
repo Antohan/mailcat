@@ -4,6 +4,7 @@ package ui
 // одноразовая подсказка в строке сообщений.
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"github.com/rivo/tview"
 
 	"mailcat/internal/config"
+	"mailcat/internal/ews"
+	"mailcat/internal/mail"
 )
 
 // newSettingsTestApp — App с валидным конфигом и временным файлом, куда пишет
@@ -23,6 +26,7 @@ func newSettingsTestApp(t *testing.T, opts ...Option) (*App, string) {
 	cfg := config.Defaults()
 	cfg.Server = "https://mail.example"
 	cfg.Username = "user@example"
+	cfg.Notify.Enabled = false // фоновый опрос в тестах не поднимается
 	path := filepath.Join(t.TempDir(), "config.toml")
 	all := append([]Option{WithConfigPath(path)}, opts...)
 	return New(cfg, nil, nil, all...), path
@@ -203,5 +207,102 @@ func TestSettingsFlashSkipsError(t *testing.T) {
 	a.endLoad(1)
 	if got := a.status.GetText(false); !strings.HasPrefix(got, "Ошибка: ") {
 		t.Errorf("статус = %q, хочу ошибку", got)
+	}
+}
+
+// TestSettingsPageSizeLive: размер страницы действует на следующий запрос
+// сразу; значение сверх pageSizeCap список молча заменяет на 50 (N-3).
+func TestSettingsPageSizeLive(t *testing.T) {
+	a, _ := newSettingsTestApp(t)
+	a.openSettings()
+
+	pageSize := settingsIndex(t, a, "Почта", "писем на странице")
+	a.applySetting(pageSize, "25")
+	if a.mail.pageSize != 25 {
+		t.Errorf("pageSize = %d, хочу 25", a.mail.pageSize)
+	}
+	a.mail.setPageSize(pageSizeCap + 1)
+	if a.mail.pageSize != 50 {
+		t.Errorf("pageSize сверх потолка = %d, хочу 50", a.mail.pageSize)
+	}
+}
+
+// TestSettingsHiddenFoldersLive: скрытая папка исчезает из панели без нового
+// запроса; открытая папка и курсор остаются на месте (N-3).
+func TestSettingsHiddenFoldersLive(t *testing.T) {
+	a, _ := newSettingsTestApp(t)
+	a.mail.foldersAll = []mail.Folder{
+		{ID: "in", DisplayName: "Входящие"},
+		{ID: "arch", DisplayName: "Архив"},
+		{ID: "spam", DisplayName: "Спам"},
+	}
+	a.mail.applyHiddenFolders(nil)
+	a.mail.folder, a.mail.folderName = ews.FolderID{ID: "arch"}, "Архив"
+	for row, f := range a.mail.rowByItem {
+		if f.ID == "arch" {
+			a.mail.folders.SetCurrentItem(row)
+		}
+	}
+	a.openSettings()
+
+	hidden := settingsIndex(t, a, "Почта", "скрытые папки")
+	a.applySetting(hidden, "Спам")
+	for _, f := range a.mail.rowByItem {
+		if f.ID == "spam" {
+			t.Error("скрытая папка осталась в панели")
+		}
+	}
+	if a.mail.folder.ID != "arch" {
+		t.Errorf("открытая папка = %q, хочу arch", a.mail.folder.ID)
+	}
+	if f, ok := a.mail.rowByItem[a.mail.folders.GetCurrentItem()]; !ok || f.ID != "arch" {
+		t.Errorf("курсор не на открытой папке: %#v", f)
+	}
+}
+
+// TestSettingsWatcherRestart: любое поле уведомлений перезапускает опрос
+// целиком — старый контекст погашен, новый жив (N-3).
+func TestSettingsWatcherRestart(t *testing.T) {
+	a, _ := newSettingsTestApp(t)
+	a.cfg.Notify.Enabled = true
+	var starts []context.Context
+	a.watchStart = func(ctx context.Context) { starts = append(starts, ctx) }
+	a.startWatcher()
+	if len(starts) != 1 {
+		t.Fatalf("опрос не запущен: %d", len(starts))
+	}
+	a.openSettings()
+
+	interval := settingsIndex(t, a, "Уведомления", "период, сек")
+	a.applySetting(interval, "120")
+	if len(starts) != 2 {
+		t.Fatalf("опрос не перезапущен: %d", len(starts))
+	}
+	select {
+	case <-starts[0].Done():
+	default:
+		t.Error("старый опрос не остановлен")
+	}
+	select {
+	case <-starts[1].Done():
+		t.Error("новый опрос уже погашен")
+	default:
+	}
+	a.stopWatcher()
+}
+
+// TestSettingsRestartFieldMessage: поле с отметкой «перезапуск» сохраняется,
+// но в работающем клиенте не применяется — это видно по строке сообщений.
+func TestSettingsRestartFieldMessage(t *testing.T) {
+	a, _ := newSettingsTestApp(t)
+	a.openSettings()
+
+	server := settingsIndex(t, a, "Подключение", "сервер")
+	a.applySetting(server, "https://other.example")
+	if a.cfg.Server != "https://other.example" {
+		t.Errorf("сервер = %q, хочу сохранённый", a.cfg.Server)
+	}
+	if got := a.status.GetText(false); got != "Сохранено — применится после перезапуска" {
+		t.Errorf("статус = %q", got)
 	}
 }
