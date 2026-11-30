@@ -1,10 +1,10 @@
 # mailcat — HANDOFF
 
 ## Сделано
-- `24fe8f9` — iter6 T-1: «Отмена» первой в модале опасного вложения; `DeleteType` — белый список во всех пакетах.
+- `fe89853` — iter6 N-1: `config.Save` — атомарная запись конфига; `24fe8f9` — iter6 T-1.
 
 ## Дальше
-- Итерация 6 — `docs/PLAN-ITER6.md`. Следующая — `/stage N-1` (сохранение конфига): читать «Задачи», N-1, и «Инварианты».
+- Итерация 6 — `docs/PLAN-ITER6.md`. Следующая — `/stage N-2` (окно настроек по Ctrl+P): читать «Задачи», N-2, и «Инварианты».
 
 ## Открыто
 - §9/§13: на живом Exchange сверить подсказки устаревшего `ChangeKey` и `ErrorCannotDeleteObject` (S13 прошёл, коды не наблюдались).
@@ -22,3 +22,4 @@
 - `policy_test.go`: `DeleteType` — белый список `MoveToDeletedItems` во всех пакетах (XML-атрибут и поле структуры); нелитеральное значение и любое другое — ошибка; `TestEWSSkillMatchesReference` не трогать.
 - `docs/EWS-REFERENCE.md` §12–13 — XML только из официальных источников §10; `item:IsRead` как FieldURI не существует.
 - Вложения — только `security.CreateUnique` (O_EXCL), имя без ведущих точек/пробелов, лимит 10 000; усечение — `truncateEllipsis` до `tview.Escape`; опасные расширения — `SECURITY.md §4`; `#nosec` — ровно семь мест A-8; close-task.sh: журнал только на dev, CURRENT — первая непустая строка без `#`.
+- Конфиг пишет только `config.Save`: `Validate` до записи, каталог 0700 (chmod — только каталогу по умолчанию), temp 0600 + `Sync` + rename, `org_domain` → `org_domains`, первая строка — «управляется mailcat»; ошибки `Validate` без учётных данных.
