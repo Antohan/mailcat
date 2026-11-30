@@ -225,30 +225,33 @@ func (a *App) styleSettingsForm() {
 	}
 }
 
-// newSettingsForm собирает форму: поля из settingFields и обработчики
-// применения. Цвета — роли theme.go: при создании и при живой смене темы.
-func (a *App) newSettingsForm() *tview.Form {
-	a.settingsFields = settingFields()
+// buildSettingsForm собирает форму по полям: подписи, виджеты и обработчики.
+// Окно настроек (N-2) передаёт все поля, первичная настройка (N-5) — только
+// раздел «Подключение»; цвета и отступы у форм одинаковые. apply == nil —
+// форма без обработчиков применения (чтение значений вручную).
+func buildSettingsForm(cfg *config.Config, fields []settingField, title string, apply func(int, string), onEsc func()) *tview.Form {
 	form := tview.NewForm().
 		SetItemPadding(0) // N-2: 17 полей должны влезть в 22 строки терминала
 	styleSettingsForm(form)
 	form.SetBorder(true).
-		SetTitle(" Настройки (Ctrl+P или Esc — закрыть) ")
+		SetTitle(title)
 	form.SetBorderPadding(0, 0, 1, 1) // 17 полей влезают в 22 строки терминала
 
-	for i := range a.settingsFields {
-		f := &a.settingsFields[i]
+	for i := range fields {
+		f := &fields[i]
 		switch f.kind {
 		case settingToggle:
-			form.AddCheckbox(f.label(), f.get(a.cfg) == "true", nil)
+			form.AddCheckbox(f.label(), f.get(cfg) == "true", nil)
 		case settingChoice:
-			form.AddDropDown(f.label(), f.options, f.currentOption(a.cfg), nil)
+			form.AddDropDown(f.label(), f.options, f.currentOption(cfg), nil)
 		default:
-			form.AddInputField(f.label(), f.get(a.cfg), 0, f.accept(), nil)
+			form.AddInputField(f.label(), f.get(cfg), 0, f.accept(), nil)
 		}
 	}
+	if apply == nil {
+		return form
+	}
 
-	fields := a.settingsFields
 	for i := range fields {
 		f := &fields[i]
 		item := form.GetFormItem(i)
@@ -258,35 +261,44 @@ func (a *App) newSettingsForm() *tview.Form {
 			// текст и числа применяются при завершении правки поля.
 			item.SetDoneFunc(func(key tcell.Key) {
 				if key == tcell.KeyEnter || key == tcell.KeyTab {
-					a.applySetting(i, item.GetText())
+					apply(i, item.GetText())
 				}
 			})
 		case *tview.Checkbox:
 			item.SetChangedFunc(func(checked bool) {
-				a.applySetting(i, strconv.FormatBool(checked))
+				apply(i, strconv.FormatBool(checked))
 			})
 		case *tview.DropDown:
 			item.SetSelectedFunc(func(_ string, idx int) {
 				if idx >= 0 && idx < len(f.values) {
-					a.applySetting(i, f.values[idx])
+					apply(i, f.values[idx])
 				}
 			})
 		}
 		// Esc закрывает окно с любого поля: события ввода получает само
 		// поле (InputField/Checkbox/DropDown), capture формы их не видит.
-		if c, ok := item.(interface {
-			SetInputCapture(func(*tcell.EventKey) *tcell.EventKey) *tview.Box
-		}); ok {
-			c.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-				if ev.Key() == tcell.KeyEsc {
-					a.closeSettings()
-					return nil
-				}
-				return ev
-			})
+		if onEsc != nil {
+			if c, ok := item.(interface {
+				SetInputCapture(func(*tcell.EventKey) *tcell.EventKey) *tview.Box
+			}); ok {
+				c.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+					if ev.Key() == tcell.KeyEsc {
+						onEsc()
+						return nil
+					}
+					return ev
+				})
+			}
 		}
 	}
 	return form
+}
+
+// newSettingsForm собирает форму окна настроек: все поля settingFields.
+func (a *App) newSettingsForm() *tview.Form {
+	a.settingsFields = settingFields()
+	return buildSettingsForm(a.cfg, a.settingsFields,
+		" Настройки (Ctrl+P или Esc — закрыть) ", a.applySetting, a.closeSettings)
 }
 
 // openSettings открывает страницу настроек, запомнив экран и фокус для

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,7 +25,8 @@ import (
 type runtime struct {
 	keychainPassword func() (string, error) // Keychain macOS
 	newUI            func(cfg *config.Config, c *ews.Client, log *slog.Logger) error
-	findFolders      func(ctx context.Context, c *ews.Client) ([]ews.Folder, error)
+	findFolders      func(context.Context, *ews.Client) ([]ews.Folder, error)
+	runSetup         func(*config.Config, string, ui.SetupHooks) (*config.Config, error)
 }
 
 func mainRuntime() runtime {
@@ -36,6 +38,21 @@ func mainRuntime() runtime {
 		findFolders: func(ctx context.Context, c *ews.Client) ([]ews.Folder, error) {
 			return c.FindFolders(ctx)
 		},
+		runSetup: ui.RunSetup,
+	}
+}
+
+// setupHooks — диагностика и запись для окна первичной настройки (N-5):
+// отчёт doctor пишется в буфер (ui печатает его после Suspend), конфиг
+// сохраняет config.Save — единственный писатель (инвариант итерации).
+func setupHooks(log *slog.Logger) ui.SetupHooks {
+	return ui.SetupHooks{
+		Check: func(c *config.Config) (string, bool) {
+			var buf bytes.Buffer
+			code := runDoctor(&buf, c, realDoctorDeps(log))
+			return buf.String(), code == 0
+		},
+		Save: func(c *config.Config) error { return config.Save(config.DefaultPath(), c) },
 	}
 }
 
@@ -73,18 +90,45 @@ func run(argv []string, stdout, stderr io.Writer, rt runtime) int {
 
 	path := config.DefaultPath()
 	cfg, err := config.Load(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			_, _ = fmt.Fprintf(stderr, "Не найден конфигурационный файл: %s\n"+
-				"Скопируйте config.example.toml в этот путь и заполните свои значения.\n", path)
-			return 1
-		}
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
 		_, _ = fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
-	if err := cfg.Validate(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "Конфигурация некорректна: %v\n", err)
-		return 1
+	if missing {
+		// N-5: нет файла — run открывает первичную настройку, остальные
+		// команды печатают подсказку.
+		if argv[0] != "run" {
+			_, _ = fmt.Fprintf(stderr, "Конфигурация не найдена: %s\n"+
+				"Запустите mailcat run — откроется первичная настройка.\n", path)
+			return 1
+		}
+		cfg = config.Defaults()
+	}
+	problem := ""
+	if !missing {
+		if verr := cfg.Validate(); verr != nil {
+			if argv[0] != "run" {
+				_, _ = fmt.Fprintf(stderr, "Конфигурация некорректна: %v\n", verr)
+				return 1
+			}
+			problem = verr.Error()
+		}
+	}
+	if missing || problem != "" {
+		setupLog, _, _ := platform.NewLogger("")
+		cfg, err = rt.runSetup(cfg, problem, setupHooks(setupLog))
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "ошибка первичной настройки: %v\n", err)
+			return 1
+		}
+		if cfg == nil {
+			return 0 // «Выход»: ничего не пишем
+		}
+		if err := cfg.Validate(); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Конфигурация некорректна: %v\n", err)
+			return 1
+		}
 	}
 	// SECURITY.md §6: предупреждать о широких правах конфига/каталога и CA.
 	for _, warn := range platform.CheckFilePerms(path) {

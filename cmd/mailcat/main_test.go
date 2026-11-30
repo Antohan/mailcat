@@ -12,6 +12,7 @@ import (
 
 	"mailcat/internal/config"
 	"mailcat/internal/ews"
+	"mailcat/internal/ui"
 )
 
 // изолированный HOME, чтобы тесты не трогали реальный ~/.config
@@ -49,6 +50,12 @@ type testRuntime struct {
 	uiErr    error
 	folders  []ews.Folder
 	foldErr  error
+
+	setupRan     bool
+	setupCfg     *config.Config
+	setupProblem string
+	setupResult  *config.Config
+	setupErr     error
 }
 
 func (tr *testRuntime) runtime() runtime {
@@ -62,39 +69,80 @@ func (tr *testRuntime) runtime() runtime {
 		findFolders: func(context.Context, *ews.Client) ([]ews.Folder, error) {
 			return tr.folders, tr.foldErr
 		},
+		runSetup: func(initial *config.Config, problem string, _ ui.SetupHooks) (*config.Config, error) {
+			tr.setupRan = true
+			tr.setupCfg = initial
+			tr.setupProblem = problem
+			return tr.setupResult, tr.setupErr
+		},
 	}
 }
 
-// TestRunNoConfig: без конфига — ошибка с путём ожидаемого конфига и подсказкой.
+// TestRunNoConfig: без конфига run открывает первичную настройку (N-5).
+// «Выход» возвращает nil — код 0 и никаких файлов.
 func TestRunNoConfig(t *testing.T) {
-	home := fakeHome(t)
+	fakeHome(t)
 	var out, errb bytes.Buffer
 	tr := &testRuntime{}
 	code := run([]string{"run"}, &out, &errb, tr.runtime())
-	if code != 1 {
-		t.Errorf("code = %d, хочу 1", code)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr: %q", code, errb.String())
 	}
-	msg := errb.String()
-	if !strings.Contains(msg, filepath.Join(home, ".config", "mailcat", "config.toml")) {
-		t.Errorf("ошибка без пути конфига: %q", msg)
+	if !tr.setupRan {
+		t.Fatal("окно первичной настройки не открывалось")
 	}
-	if !strings.Contains(msg, "config.example.toml") {
-		t.Errorf("ошибка без подсказки про config.example.toml: %q", msg)
+	if tr.setupProblem != "" {
+		t.Errorf("для отсутствующего файла problem = %q, хочу пусто", tr.setupProblem)
+	}
+	if tr.setupCfg == nil || tr.setupCfg.UI.Language != "ru" {
+		t.Errorf("в форму не переданы значения по умолчанию: %+v", tr.setupCfg)
+	}
+	if tr.uiRan {
+		t.Error("UI почты запущен без сохранённого конфига")
+	}
+	if errb.Len() != 0 {
+		t.Errorf("stderr не пуст: %q", errb.String())
 	}
 }
 
-// TestRunInvalidConfig: server не https — код 1, ошибка про https.
+// TestRunInvalidConfig: server не https — то же окно с заполненными
+// значениями и текстом ошибки; «Выход» ничего не пишет.
 func TestRunInvalidConfig(t *testing.T) {
 	home := fakeHome(t)
 	writeConfig(t, home, "server = \"http://mail.company.example\"\nusername = \"u\"\n")
 	var out, errb bytes.Buffer
 	tr := &testRuntime{}
 	code := run([]string{"run"}, &out, &errb, tr.runtime())
-	if code != 1 {
-		t.Fatalf("code = %d, хочу 1", code)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr: %q", code, errb.String())
 	}
-	if !strings.Contains(errb.String(), "https") {
-		t.Errorf("stderr без упоминания https: %q", errb.String())
+	if !tr.setupRan {
+		t.Fatal("окно первичной настройки не открывалось")
+	}
+	if !strings.Contains(tr.setupProblem, "https") {
+		t.Errorf("problem = %q, хочу упоминание https", tr.setupProblem)
+	}
+	if tr.setupCfg == nil || tr.setupCfg.Server != "http://mail.company.example" {
+		t.Errorf("значения не предзаполнены: %+v", tr.setupCfg)
+	}
+}
+
+// TestRunNoConfigOtherCommands: doctor/folders без конфига печатают подсказку
+// запустить mailcat run, а не копировать образец.
+func TestRunNoConfigOtherCommands(t *testing.T) {
+	fakeHome(t)
+	for _, cmd := range []string{"doctor", "folders"} {
+		var out, errb bytes.Buffer
+		tr := &testRuntime{}
+		if code := run([]string{cmd}, &out, &errb, tr.runtime()); code != 1 {
+			t.Fatalf("%s: code = %d, хочу 1", cmd, code)
+		}
+		if tr.setupRan {
+			t.Errorf("%s: открылось окно настройки", cmd)
+		}
+		if !strings.Contains(errb.String(), "mailcat run") {
+			t.Errorf("%s: нет подсказки про mailcat run: %q", cmd, errb.String())
+		}
 	}
 }
 
